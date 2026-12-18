@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.engine.ExtensionAssetProvider
 import com.example.engine.TabCookieIsolationManager
 import com.example.engine.TabWebViewPool
+import com.example.viewmodel.MainViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -57,6 +58,8 @@ class ExampleRobolectricTest {
 
     assertTrue(TabWebViewPool.VIEWPORT_AND_FIT_JS.contains("width=412, initial-scale=0.28"))
     assertTrue(TabWebViewPool.VIEWPORT_AND_FIT_JS.contains("max-width: 100% !important"))
+    assertTrue(TabWebViewPool.VIEWPORT_AND_FIT_JS.contains("visualViewport"))
+    assertTrue(TabWebViewPool.VIEWPORT_AND_FIT_JS.contains("MetaTabBridge.getViewportContent"))
 
     val miniSpec = TabWebViewPool.computeViewportSpecForWidthPx(widthPx = 330, density = 3.0f)
     assertEquals(27, miniSpec.scalePercent)
@@ -67,5 +70,21 @@ class ExampleRobolectricTest {
     assertEquals(100, fullSpec.scalePercent)
     assertTrue(fullSpec.metaContent.contains("width=device-width, initial-scale=1.0"))
     pool.destroyAll()
+  }
+
+  @Test
+  fun `completed emails are removed from bulk input box without affecting pending emails`() {
+    val input = "tuzphaq0t@mailto.plus\nimzh86nsn@mailto.plus\ndgoxt5sny@mailto.plus"
+    val afterFirst = MainViewModel.removeEmailsFromBulkInput(
+      input,
+      setOf("imzh86nsn@mailto.plus")
+    )
+    assertEquals("tuzphaq0t@mailto.plus\ndgoxt5sny@mailto.plus", afterFirst)
+
+    val afterAll = MainViewModel.removeEmailsFromBulkInput(
+      afterFirst,
+      setOf("tuzphaq0t@mailto.plus", "dgoxt5sny@mailto.plus")
+    )
+    assertEquals("", afterAll)
   }
 }

@@ -409,20 +409,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun mergeVaultRecords(newRecords: List<VaultRecord>) {
-        var changed = false
+        var vaultChanged = false
+        var emailBoxChanged = false
+
         _uiState.update { state ->
+            vaultChanged = false
+            emailBoxChanged = false
+            val finishedEmails = HashSet<String>()
             val map = LinkedHashMap<String, VaultRecord>()
             state.vaultRecords.forEach { map[it.uniqueKey] = it }
             newRecords.forEach { rec ->
                 if (!map.containsKey(rec.uniqueKey)) {
                     map[rec.uniqueKey] = rec
-                    changed = true
+                    vaultChanged = true
+                    val emailLower = rec.email.trim().lowercase()
+                    if (emailLower.isNotEmpty()) {
+                        finishedEmails.add(emailLower)
+                    }
                 }
             }
-            if (!changed) state else state.copy(vaultRecords = map.values.toList())
+
+            val updatedStartInput = if (finishedEmails.isNotEmpty()) {
+                removeEmailsFromBulkInput(state.startEmailInput, finishedEmails)
+            } else {
+                state.startEmailInput
+            }
+            if (updatedStartInput != state.startEmailInput) {
+                emailBoxChanged = true
+            }
+
+            if (!vaultChanged && !emailBoxChanged) {
+                state
+            } else {
+                state.copy(
+                    vaultRecords = if (vaultChanged) map.values.toList() else state.vaultRecords,
+                    startEmailInput = updatedStartInput
+                )
+            }
         }
-        if (changed) {
-            prefs.edit().putString("vault_json", serializeVault(_uiState.value.vaultRecords)).apply()
+        if (vaultChanged || emailBoxChanged) {
+            val editor = prefs.edit()
+            if (vaultChanged) {
+                editor.putString("vault_json", serializeVault(_uiState.value.vaultRecords))
+            }
+            if (emailBoxChanged) {
+                editor.putString("start_email", _uiState.value.startEmailInput)
+            }
+            editor.apply()
         }
     }
 
@@ -456,6 +489,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         return result
+    }
+
+    companion object {
+        private val EMAIL_EXTRACT_REGEX =
+            Regex("[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}", RegexOption.IGNORE_CASE)
+
+        internal fun removeEmailsFromBulkInput(raw: String, finishedEmailsLower: Set<String>): String {
+            if (raw.isBlank() || finishedEmailsLower.isEmpty()) return raw
+            val remaining = raw.lines().filter { line ->
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) return@filter false
+                val match = EMAIL_EXTRACT_REGEX.find(trimmed) ?: return@filter true
+                match.value.lowercase() !in finishedEmailsLower
+            }
+            return remaining.joinToString("\n")
+        }
     }
 
     private fun parseVaultJsonArray(arr: JSONArray?): List<VaultRecord> {

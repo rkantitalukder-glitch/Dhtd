@@ -50,6 +50,7 @@ class TabWebViewPool(
     private val frameProxies = ConcurrentHashMap<Int, MutableMap<String, JavaScriptReplyProxy>>()
     private val replyProxyByCallback = ConcurrentHashMap<String, JavaScriptReplyProxy>()
     private val lastViewportSpecs = ConcurrentHashMap<Int, ViewportSpec>()
+    private val lastScaleBounceMs = ConcurrentHashMap<Int, Long>()
 
     init {
         mainHandler.post {
@@ -189,6 +190,25 @@ class TabWebViewPool(
                 onPageStateChanged(tabIndex, safeUrl, "complete")
             }
 
+            override fun onScaleChanged(view: WebView?, oldScale: Float, newScale: Float) {
+                super.onScaleChanged(view, oldScale, newScale)
+                val wvSafe = view ?: return
+                val density = wvSafe.resources?.displayMetrics?.density ?: context.resources.displayMetrics.density
+                val spec = computeViewportSpecForWidthPx(wvSafe.width, density)
+                val expected = spec.scalePercent / 100f
+                val normalized = if (newScale > 10f) newScale / 100f else newScale
+                if (kotlin.math.abs(normalized - expected) > 0.04f) {
+                    val now = android.os.SystemClock.uptimeMillis()
+                    val last = lastScaleBounceMs[tabIndex] ?: 0L
+                    if (now - last > 120L) {
+                        lastScaleBounceMs[tabIndex] = now
+                        wvSafe.post {
+                            applyResponsiveViewport(tabIndex, wvSafe, forceEval = true, forceBounce = true)
+                        }
+                    }
+                }
+            }
+
             override fun onReceivedError(
                 view: WebView?,
                 request: WebResourceRequest?,
@@ -242,17 +262,23 @@ class TabWebViewPool(
         return wv
     }
 
-    private fun applyResponsiveViewport(tabIndex: Int, wv: WebView, forceEval: Boolean) {
+    private fun applyResponsiveViewport(
+        tabIndex: Int,
+        wv: WebView,
+        forceEval: Boolean,
+        forceBounce: Boolean = false
+    ) {
         val density = wv.resources?.displayMetrics?.density ?: context.resources.displayMetrics.density
         val spec = computeViewportSpecForWidthPx(wv.width, density)
         val previous = lastViewportSpecs[tabIndex]
-        if (!forceEval && previous == spec) return
+        if (!forceEval && !forceBounce && previous == spec) return
         lastViewportSpecs[tabIndex] = spec
         wv.setInitialScale(spec.scalePercent)
         val qContent = JSONObject.quote(spec.metaContent)
+        val bounceFlag = if (forceBounce) "true" else "false"
         val script = buildString {
             append("window.__META_VIEWPORT_CONTENT__ = ").append(qContent).append(";\n")
-            append("if (window.__metaApplyViewport) { window.__metaApplyViewport(").append(qContent).append("); } else {\n")
+            append("if (window.__metaApplyViewport) { window.__metaApplyViewport(").append(qContent).append(", ").append(bounceFlag).append("); } else {\n")
             append(VIEWPORT_AND_FIT_JS)
             append("\n}")
         }
@@ -425,11 +451,18 @@ class TabWebViewPool(
             } catch (_: Throwable) {
             }
         }
+
+        @JavascriptInterface
+        fun getViewportContent(): String {
+            return lastViewportSpecs[tabIndex]?.metaContent ?: DEFAULT_MINI_VIEWPORT
+        }
     }
 
     companion object {
         internal const val VIRTUAL_MOBILE_WIDTH_PX = 412f
         internal const val FULLSCREEN_WIDTH_THRESHOLD_DP = 340f
+        internal const val DEFAULT_MINI_VIEWPORT =
+            "width=412, initial-scale=0.28, minimum-scale=0.28, maximum-scale=0.28, user-scalable=no"
 
         internal data class ViewportSpec(
             val metaContent: String,
@@ -439,7 +472,7 @@ class TabWebViewPool(
         internal fun computeViewportSpecForWidthPx(widthPx: Int, density: Float): ViewportSpec {
             if (widthPx <= 0 || density <= 0f) {
                 return ViewportSpec(
-                    metaContent = "width=412, initial-scale=0.28, minimum-scale=0.28, maximum-scale=0.28, user-scalable=no",
+                    metaContent = DEFAULT_MINI_VIEWPORT,
                     scalePercent = 28
                 )
             }
@@ -465,6 +498,31 @@ class TabWebViewPool(
                 try {
                     if (window !== window.top) return;
                     var STYLE_ID = 'meta-auto-pro-viewport-fit';
+                    var DEFAULT_VP = 'width=412, initial-scale=0.28, minimum-scale=0.28, maximum-scale=0.28, user-scalable=no';
+
+                    function getTargetViewport(explicitContent) {
+                        if (explicitContent) {
+                            window.__META_VIEWPORT_CONTENT__ = explicitContent;
+                            return explicitContent;
+                        }
+                        if (window.__META_VIEWPORT_CONTENT__) return window.__META_VIEWPORT_CONTENT__;
+                        try {
+                            if (window.MetaTabBridge && typeof window.MetaTabBridge.getViewportContent === 'function') {
+                                var nativeVp = window.MetaTabBridge.getViewportContent();
+                                if (nativeVp) {
+                                    window.__META_VIEWPORT_CONTENT__ = nativeVp;
+                                    return nativeVp;
+                                }
+                            }
+                        } catch (e) {}
+                        return DEFAULT_VP;
+                    }
+
+                    function parseDesiredScale(target) {
+                        var m = /initial-scale=([0-9.]+)/i.exec(target || '');
+                        return m ? parseFloat(m[1]) : 0.28;
+                    }
+
                     function ensureStyle() {
                         try {
                             if (document.getElementById(STYLE_ID)) return;
@@ -478,12 +536,13 @@ class TabWebViewPool(
                             parent.appendChild(style);
                         } catch (e) {}
                     }
-                    function applyViewport(content) {
+
+                    function applyViewport(content, forceBounce) {
                         try {
-                            if (content) window.__META_VIEWPORT_CONTENT__ = content;
-                            var target = window.__META_VIEWPORT_CONTENT__ ||
-                                'width=412, initial-scale=0.28, minimum-scale=0.28, maximum-scale=0.28, user-scalable=no';
-                            var metas = document.querySelectorAll('meta[name="viewport"]');
+                            if (window.__META_VP_LOCKING__) return;
+                            window.__META_VP_LOCKING__ = true;
+                            var target = getTargetViewport(content);
+                            var metas = document.querySelectorAll('meta[name="viewport" i]');
                             var meta = metas.length > 0 ? metas[0] : null;
                             for (var i = 1; i < metas.length; i++) {
                                 try { metas[i].parentNode && metas[i].parentNode.removeChild(metas[i]); } catch (e) {}
@@ -496,28 +555,83 @@ class TabWebViewPool(
                                     parent.appendChild(meta);
                                 }
                             }
-                            if (meta && meta.getAttribute('content') !== target) {
-                                meta.setAttribute('content', target);
+                            if (meta) {
+                                var desiredScale = parseDesiredScale(target);
+                                var scaleDrifted = false;
+                                try {
+                                    if (window.visualViewport && typeof window.visualViewport.scale === 'number') {
+                                        scaleDrifted = Math.abs(window.visualViewport.scale - desiredScale) > 0.04;
+                                    }
+                                } catch (e) {}
+                                if (forceBounce || scaleDrifted) {
+                                    meta.setAttribute('content', 'width=412, initial-scale=0.1, minimum-scale=0.1, maximum-scale=0.1, user-scalable=no');
+                                    var applyFinal = function() {
+                                        try { meta.setAttribute('content', target); } catch (e) {}
+                                    };
+                                    if (typeof requestAnimationFrame === 'function') {
+                                        requestAnimationFrame(applyFinal);
+                                    } else {
+                                        setTimeout(applyFinal, 16);
+                                    }
+                                } else if (meta.getAttribute('content') !== target) {
+                                    meta.setAttribute('content', target);
+                                }
                             }
                             ensureStyle();
-                        } catch (e) {}
+                        } catch (e) {} finally {
+                            window.__META_VP_LOCKING__ = false;
+                        }
                     }
+
                     window.__metaApplyViewport = applyViewport;
+
                     if (!window.__META_VIEWPORT_OBSERVER__ && typeof MutationObserver !== 'undefined') {
                         window.__META_VIEWPORT_OBSERVER__ = new MutationObserver(function() {
-                            applyViewport();
+                            applyViewport(null, false);
                         });
-                        var root = document.documentElement || document;
-                        if (root) {
-                            window.__META_VIEWPORT_OBSERVER__.observe(root, {
-                                childList: true,
-                                subtree: true,
-                                attributes: true,
-                                attributeFilter: ['content', 'name']
+                        window.__META_VIEWPORT_OBSERVER__.observe(document, {
+                            childList: true,
+                            subtree: true,
+                            attributes: true,
+                            attributeFilter: ['content', 'name']
+                        });
+                    }
+
+                    if (!window.__META_VP_EVENTS_BOUND__) {
+                        window.__META_VP_EVENTS_BOUND__ = true;
+                        var reassert = function() {
+                            applyViewport(null, false);
+                            setTimeout(function() { applyViewport(null, false); }, 60);
+                        };
+                        document.addEventListener('DOMContentLoaded', reassert, true);
+                        window.addEventListener('load', reassert, true);
+                        window.addEventListener('pageshow', reassert, true);
+                        window.addEventListener('popstate', reassert, true);
+                        document.addEventListener('focusin', function() {
+                            setTimeout(function() { applyViewport(null, false); }, 40);
+                        }, true);
+                        if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
+                            window.visualViewport.addEventListener('resize', function() {
+                                applyViewport(null, false);
+                            });
+                        }
+                        if (window.history) {
+                            ['pushState', 'replaceState'].forEach(function(fn) {
+                                var orig = window.history[fn];
+                                if (typeof orig === 'function' && !orig.__metaVpWrapped) {
+                                    var wrapped = function() {
+                                        var res = orig.apply(this, arguments);
+                                        setTimeout(reassert, 20);
+                                        return res;
+                                    };
+                                    wrapped.__metaVpWrapped = true;
+                                    window.history[fn] = wrapped;
+                                }
                             });
                         }
                     }
-                    applyViewport();
+
+                    applyViewport(null, false);
                 } catch (e) {}
             })();
         """
