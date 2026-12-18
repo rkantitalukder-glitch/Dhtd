@@ -39,7 +39,8 @@ class TabWebViewPool(
     private val isolationManager: TabCookieIsolationManager,
     private val onPageStateChanged: (tabIndex: Int, url: String, status: String) -> Unit,
     private val onContentMessage: (tabIndex: Int, msgJson: String, callbackId: String, frameUrl: String) -> Unit,
-    private val onBrowserError: (tabIndex: Int, failingUrl: String) -> Unit
+    private val onBrowserError: (tabIndex: Int, failingUrl: String) -> Unit,
+    private val onBlockPopup: (tabIndex: Int, reason: String) -> Unit = { _, _ -> }
 ) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -53,6 +54,10 @@ class TabWebViewPool(
     private val lastScaleBounceMs = ConcurrentHashMap<Int, Long>()
 
     init {
+        try {
+            java.io.File(context.applicationContext.cacheDir, "WebView").mkdirs()
+        } catch (_: Throwable) {
+        }
         mainHandler.post {
             try {
                 WebView.setWebContentsDebuggingEnabled(true)
@@ -455,6 +460,13 @@ class TabWebViewPool(
         fun getViewportContent(): String {
             return lastViewportSpecs[tabIndex]?.metaContent ?: DEFAULT_MINI_VIEWPORT
         }
+
+        @JavascriptInterface
+        fun onBlockPopupDetected(reason: String) {
+            mainHandler.post {
+                onBlockPopup(tabIndex, reason)
+            }
+        }
     }
 
     companion object {
@@ -597,6 +609,32 @@ class TabWebViewPool(
                         } catch (e) {}
                     }
 
+                    function checkMetaBlockPopup() {
+                        try {
+                            var host = (window.location && window.location.hostname ? window.location.hostname : '').toLowerCase();
+                            if (host.indexOf('meta.com') === -1 && host.indexOf('facebook.com') === -1) return;
+                            var body = document.body;
+                            if (!body) return;
+                            var rawText = (body.innerText || body.textContent || '').toLowerCase().replace(/[\u2018\u2019]/g, "'");
+                            if (!rawText) return;
+                            var reason = '';
+                            if (rawText.indexOf("you've tried too many times") !== -1 ||
+                                (rawText.indexOf('try again later') !== -1 && rawText.indexOf('please try again later') !== -1)) {
+                                reason = 'Try Again Later';
+                            } else if (rawText.indexOf('something went wrong') !== -1 &&
+                                (rawText.indexOf('working on getting this fixed') !== -1 || rawText.indexOf('may be able to try again') !== -1)) {
+                                reason = 'Oops! Something went wrong';
+                            }
+                            if (!reason) return;
+                            var now = Date.now();
+                            if (now - (window.__META_LAST_BLOCK_REPORT__ || 0) < 6000) return;
+                            window.__META_LAST_BLOCK_REPORT__ = now;
+                            if (window.MetaTabBridge && typeof window.MetaTabBridge.onBlockPopupDetected === 'function') {
+                                window.MetaTabBridge.onBlockPopupDetected(reason);
+                            }
+                        } catch (e) {}
+                    }
+
                     window.__metaApplyViewport = applyViewport;
 
                     if (!window.__META_VIEWPORT_OBSERVER__ && typeof MutationObserver !== 'undefined') {
@@ -611,11 +649,16 @@ class TabWebViewPool(
                         });
                     }
 
+                    if (!window.__META_BLOCK_TIMER__) {
+                        window.__META_BLOCK_TIMER__ = setInterval(checkMetaBlockPopup, 1200);
+                    }
+
                     if (!window.__META_VP_EVENTS_BOUND__) {
                         window.__META_VP_EVENTS_BOUND__ = true;
                         var reassert = function() {
                             applyViewport(null, false);
                             setTimeout(checkScaleDrift, 80);
+                            setTimeout(checkMetaBlockPopup, 250);
                         };
                         document.addEventListener('DOMContentLoaded', reassert, true);
                         window.addEventListener('load', reassert, true);
@@ -646,6 +689,7 @@ class TabWebViewPool(
                     }
 
                     applyViewport(null, false);
+                    checkMetaBlockPopup();
                 } catch (e) {}
             })();
         """

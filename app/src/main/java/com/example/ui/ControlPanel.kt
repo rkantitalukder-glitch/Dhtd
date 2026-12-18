@@ -24,10 +24,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GridView
@@ -54,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
@@ -99,6 +104,7 @@ fun TopControlSection(
     modifier: Modifier = Modifier
 ) {
     val runningCount = state.tabs.count { it.status == TabRunStatus.RUNNING }
+    val context = LocalContext.current
 
     Column(
         modifier = modifier
@@ -190,7 +196,7 @@ fun TopControlSection(
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Row 1: Start Email / Bulk Emails (full width)
+                    // Row 1: Start Email / Bulk Emails (full width) with Paste & Clear
                     GlassTextField(
                         label = "Start Email / Bulk",
                         value = state.startEmailInput,
@@ -199,6 +205,47 @@ fun TopControlSection(
                         singleLine = false,
                         maxLines = 3,
                         testTag = "start_email_input",
+                        headerTrailing = {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                GlassChipButton(
+                                    text = "Paste",
+                                    onClick = {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        val clipText = clipboard?.primaryClip
+                                            ?.takeIf { it.itemCount > 0 }
+                                            ?.getItemAt(0)
+                                            ?.coerceToText(context)
+                                            ?.toString()
+                                            ?.trim()
+                                            .orEmpty()
+                                        if (clipText.isNotEmpty()) {
+                                            val updated = if (state.startEmailInput.isBlank()) {
+                                                clipText
+                                            } else {
+                                                "${state.startEmailInput.trimEnd()}\n$clipText"
+                                            }
+                                            onStartEmailChange(updated)
+                                        }
+                                    },
+                                    testTag = "paste_emails_button",
+                                    icon = Icons.Rounded.ContentPaste,
+                                    accentColor = NeonCyan,
+                                    compact = true
+                                )
+                                GlassChipButton(
+                                    text = "Clear",
+                                    onClick = { onStartEmailChange("") },
+                                    testTag = "clear_emails_button",
+                                    icon = Icons.Rounded.Clear,
+                                    accentColor = StatusFailed,
+                                    enabled = state.startEmailInput.isNotEmpty(),
+                                    compact = true
+                                )
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -319,15 +366,24 @@ private fun GlassTextField(
     singleLine: Boolean,
     testTag: String,
     modifier: Modifier = Modifier,
-    maxLines: Int = 1
+    maxLines: Int = 1,
+    headerTrailing: (@Composable () -> Unit)? = null
 ) {
     Column(modifier = modifier) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-            color = MutedSlate,
-            modifier = Modifier.padding(start = 2.dp, bottom = 3.dp)
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 2.dp, bottom = 3.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = MutedSlate
+            )
+            headerTrailing?.invoke()
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()

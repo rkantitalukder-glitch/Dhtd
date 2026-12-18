@@ -2,6 +2,7 @@ package com.example.viewmodel
 
 import android.app.Application
 import android.content.Context
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.engine.ExtensionAssetProvider
@@ -23,12 +24,22 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = application.getSharedPreferences("meta_auto_pro_app", Context.MODE_PRIVATE)
     private val assetProvider = ExtensionAssetProvider(application)
     val isolationManager = TabCookieIsolationManager()
+
+    private val tabHasRunAccount = ConcurrentHashMap<Int, Boolean>()
+    private val tabQueues = ConcurrentHashMap<Int, List<String>>()
+    private val tabLastCreds = ConcurrentHashMap<Int, Pair<String, String>>()
+    private val tabLastIndex = ConcurrentHashMap<Int, Int>()
+    private val tabLastActiveEmail = ConcurrentHashMap<Int, String>()
+    private val tabAutoRetryEligible = ConcurrentHashMap<Int, Boolean>()
+    private val tabRecovering = ConcurrentHashMap<Int, Boolean>()
+    private val lastRecoveryMs = ConcurrentHashMap<Int, Long>()
 
     private val _uiState = MutableStateFlow(loadInitialUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -40,7 +51,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             handleTabStateUpdated(tabIndex, stateJson)
         },
         onNavigateTab = { tabIndex, url ->
-            webViewPool.navigate(tabIndex, url)
+            if (url.contains("/forgot_password", ignoreCase = true)) {
+                val hadPrevSession = tabHasRunAccount.put(tabIndex, true) == true
+                if (hadPrevSession && tabRecovering[tabIndex] != true) {
+                    webViewPool.wipeTab(tabIndex) {
+                        webViewPool.navigate(tabIndex, url)
+                    }
+                    appendTabLog(tabIndex, "[WIPE] Cleared cookies before loading next account on T${tabIndex + 1}", "info")
+                } else {
+                    webViewPool.navigate(tabIndex, url)
+                }
+            } else {
+                webViewPool.navigate(tabIndex, url)
+            }
         },
         onReloadTab = { tabIndex ->
             webViewPool.reload(tabIndex)
@@ -83,6 +106,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(currentUrl = failUrl, isLoadingPage = false)
             }
             bridgeHost.notifyTabUpdated(tabIndex, failUrl, "complete")
+        },
+        onBlockPopup = { tabIndex, reason ->
+            handleTabBlockedPopup(tabIndex, reason)
         }
     )
 
@@ -99,6 +125,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val savedCountryCode = prefs.getString("country", "BD") ?: "BD"
         val country = SUPPORTED_COUNTRIES.find { it.code == savedCountryCode } ?: SUPPORTED_COUNTRIES.first()
         val vault = deserializeVault(prefs.getString("vault_json", "[]") ?: "[]")
+            .filter { isEmailDeletionCompleted(it) }
         return MainUiState(
             startEmailInput = prefs.getString("start_email", "") ?: "",
             finalApiInput = prefs.getString("final_api", "https://tempmail.plus/api") ?: "https://tempmail.plus/api",
@@ -224,6 +251,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopTab(tabIndex: Int) {
+        tabAutoRetryEligible[tabIndex] = false
+        tabRecovering[tabIndex] = false
         val msg = JSONObject().apply { put("type", "STOP_RUN") }.toString()
         bridgeHost.dispatchControl(tabIndex, msg)
         updateTab(tabIndex) {
@@ -250,6 +279,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (tab?.status == TabRunStatus.RUNNING) {
             stopTab(tabIndex)
         }
+        tabAutoRetryEligible[tabIndex] = false
+        tabRecovering[tabIndex] = false
+        tabHasRunAccount.remove(tabIndex)
+        tabQueues.remove(tabIndex)
+        tabLastIndex.remove(tabIndex)
+        tabLastActiveEmail.remove(tabIndex)
         updateTab(tabIndex) { it.copy(isWiping = true, currentStep = "wiping_session") }
         bridgeHost.clearTabStorage(tabIndex)
         webViewPool.wipeTab(tabIndex) {
@@ -324,6 +359,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startTabWithBulk(tabIndex: Int, bulkText: String, password: String, countryCode: String) {
+        val parsedQueue = extractEmailLines(bulkText)
+        tabQueues[tabIndex] = parsedQueue
+        tabLastCreds[tabIndex] = password to countryCode
+        tabLastIndex[tabIndex] = 0
+        tabLastActiveEmail[tabIndex] = parsedQueue.firstOrNull().orEmpty()
+        tabAutoRetryEligible[tabIndex] = true
+        tabRecovering[tabIndex] = false
+
         val payload = JSONObject().apply {
             put("type", "START_RUN")
             put("password", password)
@@ -375,6 +418,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            tabLastIndex[tabIndex] = currentIndex
+            if (activeEmail.isNotBlank()) {
+                tabLastActiveEmail[tabIndex] = activeEmail
+            }
+            if (!isRunning && currentStep == "completed") {
+                tabAutoRetryEligible[tabIndex] = false
+            }
+
             val tabVaultArr = obj.optJSONArray("vault")
             val parsedTabVault = parseVaultJsonArray(tabVaultArr)
             if (parsedTabVault.isNotEmpty()) {
@@ -404,7 +455,79 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     logs = logs
                 )
             }
+
+            val latestLogText = logs.lastOrNull()?.text.orEmpty()
+            if (isRunning && tabRecovering[tabIndex] != true && (
+                    latestLogText.contains("Temporary page error with retry option", ignoreCase = true) ||
+                        latestLogText.contains("Meta blocked or rejected recovery", ignoreCase = true)
+                    )
+            ) {
+                handleTabBlockedPopup(tabIndex, "Temporary page error / block")
+            }
         } catch (_: Throwable) {
+        }
+    }
+
+    private fun handleTabBlockedPopup(tabIndex: Int, reason: String) {
+        if (tabRecovering[tabIndex] == true) return
+        val tabState = _uiState.value.tabs.getOrNull(tabIndex) ?: return
+        val eligible = tabState.status == TabRunStatus.RUNNING || tabAutoRetryEligible[tabIndex] == true
+        if (!eligible) return
+
+        val now = SystemClock.uptimeMillis()
+        val last = lastRecoveryMs[tabIndex] ?: 0L
+        if (now - last < 6000L) return
+
+        tabRecovering[tabIndex] = true
+        lastRecoveryMs[tabIndex] = now
+
+        val queue = tabQueues[tabIndex].orEmpty()
+        val activeEmailLower = tabLastActiveEmail[tabIndex].orEmpty().trim().lowercase()
+        val curIdx = tabLastIndex[tabIndex] ?: 0
+        val matchedIdx = if (activeEmailLower.isNotEmpty()) {
+            queue.indexOfFirst { line ->
+                EMAIL_EXTRACT_REGEX.find(line)?.value?.lowercase() == activeEmailLower
+            }
+        } else {
+            -1
+        }
+        val failedIdx = if (matchedIdx >= 0) matchedIdx else curIdx
+        val remainingEmails = if (failedIdx >= 0 && failedIdx + 1 < queue.size) {
+            queue.drop(failedIdx + 1)
+        } else {
+            emptyList()
+        }
+        val creds = tabLastCreds[tabIndex]
+
+        updateTab(tabIndex) { it.copy(isWiping = true, currentStep = "clearing_cookies") }
+        appendTabLog(tabIndex, "[AUTO-RETRY] $reason on T${tabIndex + 1} -> clearing cookies & switching email", "warn")
+
+        val stopMsg = JSONObject().apply { put("type", "STOP_RUN") }.toString()
+        bridgeHost.dispatchControl(tabIndex, stopMsg) {
+            bridgeHost.clearTabStorage(tabIndex)
+            tabHasRunAccount.remove(tabIndex)
+            webViewPool.wipeTab(tabIndex) {
+                tabRecovering[tabIndex] = false
+                updateTab(tabIndex) { it.copy(isWiping = false) }
+                if (remainingEmails.isNotEmpty() && creds != null) {
+                    val nextEmail = remainingEmails.first()
+                    appendTabLog(tabIndex, "[AUTO-RETRY] Cookies cleared on T${tabIndex + 1} -> retrying with $nextEmail", "info")
+                    startTabWithBulk(tabIndex, remainingEmails.joinToString("\n"), creds.first, creds.second)
+                } else {
+                    tabAutoRetryEligible[tabIndex] = false
+                    tabQueues.remove(tabIndex)
+                    updateTab(tabIndex) {
+                        it.copy(
+                            status = TabRunStatus.STOPPED,
+                            currentStep = "stopped",
+                            activeEmail = "",
+                            currentUrl = "about:blank",
+                            isLoadingPage = false
+                        )
+                    }
+                    appendTabLog(tabIndex, "[AUTO-RETRY] Cookies cleared on T${tabIndex + 1} (no remaining emails).", "warn")
+                }
+            }
         }
     }
 
@@ -417,8 +540,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             emailBoxChanged = false
             val finishedEmails = HashSet<String>()
             val map = LinkedHashMap<String, VaultRecord>()
-            state.vaultRecords.forEach { map[it.uniqueKey] = it }
+            state.vaultRecords.forEach { existing ->
+                if (isEmailDeletionCompleted(existing)) {
+                    map[existing.uniqueKey] = existing
+                } else {
+                    vaultChanged = true
+                }
+            }
             newRecords.forEach { rec ->
+                if (!isEmailDeletionCompleted(rec)) return@forEach
                 if (!map.containsKey(rec.uniqueKey)) {
                     map[rec.uniqueKey] = rec
                     vaultChanged = true
@@ -494,6 +624,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         private val EMAIL_EXTRACT_REGEX =
             Regex("[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}", RegexOption.IGNORE_CASE)
+
+        internal fun isEmailDeletionCompleted(rec: VaultRecord): Boolean {
+            val statusOk = rec.status.trim().equals("Completed", ignoreCase = true)
+            val deleted = rec.emailDeletedStatus.trim()
+            val emailDeletedOk = deleted.equals("Deleted", ignoreCase = true) ||
+                deleted.equals("Already Removed", ignoreCase = true)
+            return statusOk && emailDeletedOk
+        }
 
         internal fun removeEmailsFromBulkInput(raw: String, finishedEmailsLower: Set<String>): String {
             if (raw.isBlank() || finishedEmailsLower.isEmpty()) return raw

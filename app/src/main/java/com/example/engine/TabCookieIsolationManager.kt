@@ -18,6 +18,7 @@ import androidx.webkit.WebViewFeature
 class TabCookieIsolationManager {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val profileLock = Any()
     private val multiProfileSupported: Boolean by lazy {
         WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
     }
@@ -31,7 +32,9 @@ class TabCookieIsolationManager {
         if (multiProfileSupported) {
             try {
                 val profileName = profileNameForTab(tabIndex)
-                val profile: Profile = ProfileStore.getInstance().getOrCreateProfile(profileName)
+                val profile: Profile = synchronized(profileLock) {
+                    ProfileStore.getInstance().getOrCreateProfile(profileName)
+                }
                 WebViewCompat.setProfile(webView, profile.name)
                 val cookieManager = profile.cookieManager
                 cookieManager.setAcceptCookie(true)
@@ -51,9 +54,11 @@ class TabCookieIsolationManager {
     @SuppressLint("RequiresFeature")
     fun getCookieManagerForTab(tabIndex: Int): CookieManager {
         return if (multiProfileSupported) {
-            ProfileStore.getInstance()
-                .getOrCreateProfile(profileNameForTab(tabIndex))
-                .cookieManager
+            synchronized(profileLock) {
+                ProfileStore.getInstance()
+                    .getOrCreateProfile(profileNameForTab(tabIndex))
+                    .cookieManager
+            }
         } else {
             CookieManager.getInstance()
         }
@@ -77,7 +82,8 @@ class TabCookieIsolationManager {
                     "try{localStorage.clear();sessionStorage.clear();}catch(_){}",
                     null
                 )
-                webView?.clearCache(true)
+                // Clear RAM cache only so Chromium Simple Cache disk directories (Code Cache/js) are not removed mid-use
+                webView?.clearCache(false)
                 webView?.clearFormData()
                 webView?.clearHistory()
                 webView?.loadUrl("about:blank")
@@ -86,8 +92,10 @@ class TabCookieIsolationManager {
 
             if (multiProfileSupported) {
                 try {
-                    val profile = ProfileStore.getInstance()
-                        .getOrCreateProfile(profileNameForTab(tabIndex))
+                    val profile = synchronized(profileLock) {
+                        ProfileStore.getInstance()
+                            .getOrCreateProfile(profileNameForTab(tabIndex))
+                    }
                     profile.webStorage.deleteAllData()
                     val cm = profile.cookieManager
                     cm.removeSessionCookies(null)

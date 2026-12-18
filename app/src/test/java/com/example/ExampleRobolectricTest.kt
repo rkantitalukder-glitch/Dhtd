@@ -60,6 +60,7 @@ class ExampleRobolectricTest {
     assertTrue(TabWebViewPool.VIEWPORT_AND_FIT_JS.contains("max-width: 100% !important"))
     assertTrue(TabWebViewPool.VIEWPORT_AND_FIT_JS.contains("visualViewport"))
     assertTrue(TabWebViewPool.VIEWPORT_AND_FIT_JS.contains("MetaTabBridge.getViewportContent"))
+    assertTrue(TabWebViewPool.VIEWPORT_AND_FIT_JS.contains("onBlockPopupDetected"))
 
     val miniSpec = TabWebViewPool.computeViewportSpecForWidthPx(widthPx = 330, density = 3.0f)
     assertEquals(27, miniSpec.scalePercent)
@@ -86,5 +87,30 @@ class ExampleRobolectricTest {
       setOf("tuzphaq0t@mailto.plus", "dgoxt5sny@mailto.plus")
     )
     assertEquals("", afterAll)
+  }
+
+  @Test
+  fun `vault only accepts completed records where email deletion succeeded`() {
+    val deletedOk = com.example.model.VaultRecord(
+      email = "a@mailto.plus",
+      password = "pw",
+      country = "BD",
+      phone = "+8801700000000",
+      totpSecret = "SECRET",
+      twoFAStatus = "Enabled (OJANTHA)",
+      emailDeletedStatus = "Deleted",
+      status = "Completed",
+      timestamp = "2026-12-18T00:00:00Z"
+    )
+    val alreadyRemovedOk = deletedOk.copy(emailDeletedStatus = "Already Removed")
+    val pendingEmail = deletedOk.copy(emailDeletedStatus = "Pending")
+    val failedAttempt = deletedOk.copy(emailDeletedStatus = "Failed", status = "Failed: Meta blocked")
+    val completedButFailedEmail = deletedOk.copy(emailDeletedStatus = "Failed", status = "Completed")
+
+    assertTrue(MainViewModel.isEmailDeletionCompleted(deletedOk))
+    assertTrue(MainViewModel.isEmailDeletionCompleted(alreadyRemovedOk))
+    assertFalse(MainViewModel.isEmailDeletionCompleted(pendingEmail))
+    assertFalse(MainViewModel.isEmailDeletionCompleted(failedAttempt))
+    assertFalse(MainViewModel.isEmailDeletionCompleted(completedButFailedEmail))
   }
 }
