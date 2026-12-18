@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "Meta AI Auto Task",
+  "version": "1.1.0",
+  "description": "Bulk Meta password reset via TempMail.Plus, Muse access, fast 2FA setup (Ojantha), and Contact Points email removal with Smart Screen & State Detector.",
+  "permissions": [
+    "storage",
+    "tabs",
+    "scripting",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://auth.meta.com/*",
+    "https://accountscenter.meta.com/*",
+    "https://*.meta.com/*",
+    "https://muse.ai/*",
+    "https://tempmail.plus/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Meta AI Auto Task"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://auth.meta.com/*",
+        "https://accountscenter.meta.com/*",
+        "https://muse.ai/*",
+        "https://*.meta.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_end",
+      "all_frames": false
+    }
+  ]
+}

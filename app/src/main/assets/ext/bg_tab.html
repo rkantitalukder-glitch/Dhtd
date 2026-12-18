@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Meta BG Worker</title>
+</head>
+<body>
+  <script src="chrome_bg_shim.js"></script>
+  <script src="background.js"></script>
+  <script>
+    if (window.__extFireInstalled) {
+      window.__extFireInstalled();
+    }
+    if (window.parent && window.parent.__onBgTabReady) {
+      var p = new URLSearchParams(location.search);
+      window.parent.__onBgTabReady(parseInt(p.get("tabIndex") || "0", 10) || 0);
+    }
+  </script>
+</body>
+</html>

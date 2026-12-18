@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Meta Auto Pro Background Host</title>
+</head>
+<body>
+  <script src="xlsx.js"></script>
+  <script>
+    (function () {
+      "use strict";
+      var workers = Object.create(null);
+      var pendingOps = Object.create(null);
+      var finalApiBase = "https://tempmail.plus/api";
+
+      window.__onBgTabReady = function (tabIndex) {
+        var entry = workers[tabIndex];
+        if (!entry) return;
+        entry.ready = true;
+        try {
+          if (entry.iframe.contentWindow && entry.iframe.contentWindow.__extSetFinalApiBase) {
+            entry.iframe.contentWindow.__extSetFinalApiBase(finalApiBase);
+          }
+        } catch (_) {}
+        var q = pendingOps[tabIndex] || [];
+        pendingOps[tabIndex] = [];
+        for (var i = 0; i < q.length; i++) {
+          q[i](entry.iframe.contentWindow);
+        }
+        if (window.AndroidBgBridge && window.AndroidBgBridge.onWorkerReady) {
+          window.AndroidBgBridge.onWorkerReady(tabIndex);
+        }
+      };
+
+      function ensureWorker(tabIndex) {
+        if (workers[tabIndex]) return workers[tabIndex];
+        var iframe = document.createElement("iframe");
+        iframe.style.display = "none";
+        iframe.src = "https://tempmail.plus/__ext_bg__/bg_tab.html?tabIndex=" + tabIndex;
+        var entry = { iframe: iframe, ready: false };
+        workers[tabIndex] = entry;
+        document.body.appendChild(iframe);
+        return entry;
+      }
+
+      function withWorker(tabIndex, fn) {
+        var entry = ensureWorker(tabIndex);
+        if (entry.ready && entry.iframe.contentWindow) {
+          fn(entry.iframe.contentWindow);
+        } else {
+          if (!pendingOps[tabIndex]) pendingOps[tabIndex] = [];
+          pendingOps[tabIndex].push(fn);
+        }
+      }
+
+      window.initTabWorkers = function (count) {
+        for (var i = 0; i < count; i++) {
+          ensureWorker(i);
+        }
+      };
+
+      window.setFinalApiBase = function (baseUrl) {
+        finalApiBase = baseUrl || "https://tempmail.plus/api";
+        var keys = Object.keys(workers);
+        for (var i = 0; i < keys.length; i++) {
+          var w = workers[keys[i]];
+          if (w && w.ready && w.iframe.contentWindow && w.iframe.contentWindow.__extSetFinalApiBase) {
+            w.iframe.contentWindow.__extSetFinalApiBase(finalApiBase);
+          }
+        }
+      };
+
+      window.dispatchControlToTab = function (tabIndex, msgJson, requestId) {
+        withWorker(tabIndex, function (win) {
+          if (win.__extDispatchControl) {
+            win.__extDispatchControl(msgJson, requestId);
+          }
+        });
+      };
+
+      window.dispatchContentToTab = function (tabIndex, msgJson, callbackId, frameUrl) {
+        withWorker(tabIndex, function (win) {
+          if (win.__extDispatchFromContent) {
+            win.__extDispatchFromContent(msgJson, callbackId, frameUrl);
+          }
+        });
+      };
+
+      window.notifyTabUpdated = function (tabIndex, url, status) {
+        withWorker(tabIndex, function (win) {
+          if (win.__extNotifyTabUpdated) {
+            win.__extNotifyTabUpdated(url, status);
+          }
+        });
+      };
+
+      window.exportVaultToXlsxBase64 = function (vaultJson) {
+        try {
+          var vault = JSON.parse(vaultJson || "[]");
+          var headerOrder = [
+            "email",
+            "password",
+            "country",
+            "phone",
+            "totpSecret",
+            "twoFAStatus",
+            "emailDeletedStatus",
+            "status",
+            "timestamp"
+          ];
+          var rows = (Array.isArray(vault) ? vault : []).map(function (item) {
+            return {
+              email: item.email || "",
+              password: item.password || "",
+              country: item.country || "",
+              phone: item.phone || "",
+              totpSecret: item.totpSecret || "",
+              twoFAStatus: item.twoFAStatus || "",
+              emailDeletedStatus: item.emailDeletedStatus || "",
+              status: item.status || "",
+              timestamp: item.timestamp || ""
+            };
+          });
+          var wb = window.XLSX.utils.book_new();
+          var ws = window.XLSX.utils.json_to_sheet(rows, { header: headerOrder });
+          window.XLSX.utils.book_append_sheet(wb, ws, "Accounts");
+          var bytes = window.XLSX.write(wb, { type: "array" });
+          var binary = "";
+          var chunk = 0x8000;
+          for (var i = 0; i < bytes.length; i += chunk) {
+            var slice = bytes.subarray(i, i + chunk);
+            binary += String.fromCharCode.apply(null, slice);
+          }
+          return btoa(binary);
+        } catch (err) {
+          return "ERROR:" + (err && err.message ? err.message : "XLSX export failed");
+        }
+      };
+    })();
+  </script>
+</body>
+</html>

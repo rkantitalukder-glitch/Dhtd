@@ -1,0 +1,532 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.content.Context
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.engine.ExtensionAssetProvider
+import com.example.engine.ExtensionBridgeHost
+import com.example.engine.TabCookieIsolationManager
+import com.example.engine.TabWebViewPool
+import com.example.model.LogEntry
+import com.example.model.MainUiState
+import com.example.model.SUPPORTED_COUNTRIES
+import com.example.model.TabRunStatus
+import com.example.model.TabUiState
+import com.example.model.VaultRecord
+import com.example.util.XlsxSaver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val prefs = application.getSharedPreferences("meta_auto_pro_app", Context.MODE_PRIVATE)
+    private val assetProvider = ExtensionAssetProvider(application)
+    val isolationManager = TabCookieIsolationManager()
+
+    private val _uiState = MutableStateFlow(loadInitialUiState())
+    val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    lateinit var webViewPool: TabWebViewPool
+        private set
+
+    private lateinit var bridgeHost: ExtensionBridgeHost
+
+    init {
+        bridgeHost = ExtensionBridgeHost(
+            context = application,
+            assetProvider = assetProvider,
+            onStateUpdatedFromJs = { tabIndex, stateJson ->
+                handleTabStateUpdated(tabIndex, stateJson)
+            },
+            onNavigateTab = { tabIndex, url ->
+                webViewPool.navigate(tabIndex, url)
+            },
+            onReloadTab = { tabIndex ->
+                webViewPool.reload(tabIndex)
+            },
+            onGetTabUrl = { tabIndex ->
+                webViewPool.getTabUrl(tabIndex)
+            },
+            onGetTabStatus = { tabIndex ->
+                webViewPool.getTabStatus(tabIndex)
+            },
+            onSendToTabContent = { tabIndex, msgJson ->
+                webViewPool.sendToContent(tabIndex, msgJson)
+            },
+            onReplyToContent = { tabIndex, callbackId, respJson ->
+                webViewPool.replyToContent(tabIndex, callbackId, respJson)
+            },
+            onKickContentScript = { tabIndex ->
+                webViewPool.kickContentScript(tabIndex)
+            }
+        )
+
+        webViewPool = TabWebViewPool(
+            context = application,
+            assetProvider = assetProvider,
+            isolationManager = isolationManager,
+            onPageStateChanged = { tabIndex, url, status ->
+                updateTab(tabIndex) {
+                    it.copy(
+                        currentUrl = url,
+                        isLoadingPage = status == "loading"
+                    )
+                }
+                bridgeHost.notifyTabUpdated(tabIndex, url, status)
+            },
+            onContentMessage = { tabIndex, msgJson, callbackId, frameUrl ->
+                bridgeHost.dispatchFromContent(tabIndex, msgJson, callbackId, frameUrl)
+            },
+            onBrowserError = { tabIndex, failUrl ->
+                updateTab(tabIndex) {
+                    it.copy(currentUrl = failUrl, isLoadingPage = false)
+                }
+                bridgeHost.notifyTabUpdated(tabIndex, failUrl, "complete")
+            }
+        )
+
+        bridgeHost.initialize(_uiState.value.tabs.size)
+        bridgeHost.setFinalApiBase(_uiState.value.finalApiInput)
+    }
+
+    fun attachBackgroundHost(container: android.view.ViewGroup) {
+        bridgeHost.attachHostContainer(container)
+    }
+
+    private fun loadInitialUiState(): MainUiState {
+        val savedCountryCode = prefs.getString("country", "BD") ?: "BD"
+        val country = SUPPORTED_COUNTRIES.find { it.code == savedCountryCode } ?: SUPPORTED_COUNTRIES.first()
+        val vault = deserializeVault(prefs.getString("vault_json", "[]") ?: "[]")
+        return MainUiState(
+            startEmailInput = prefs.getString("start_email", "") ?: "",
+            finalApiInput = prefs.getString("final_api", "https://tempmail.plus/api") ?: "https://tempmail.plus/api",
+            passwordInput = prefs.getString("password", "") ?: "",
+            selectedCountry = country,
+            vaultRecords = vault
+        )
+    }
+
+    fun updateStartEmailInput(value: String) {
+        _uiState.update { it.copy(startEmailInput = value) }
+        prefs.edit().putString("start_email", value).apply()
+    }
+
+    fun updateFinalApiInput(value: String) {
+        _uiState.update { it.copy(finalApiInput = value) }
+        prefs.edit().putString("final_api", value).apply()
+        bridgeHost.setFinalApiBase(value)
+    }
+
+    fun updatePasswordInput(value: String) {
+        _uiState.update { it.copy(passwordInput = value) }
+        prefs.edit().putString("password", value).apply()
+    }
+
+    fun selectCountry(code: String) {
+        val found = SUPPORTED_COUNTRIES.find { it.code == code } ?: return
+        _uiState.update { it.copy(selectedCountry = found) }
+        prefs.edit().putString("country", found.code).apply()
+    }
+
+    fun toggleGridColumns() {
+        _uiState.update { it.copy(gridColumns = it.gridColumns.next()) }
+    }
+
+    fun toggleControlPanel() {
+        _uiState.update { it.copy(isControlPanelVisible = !it.isControlPanelVisible) }
+    }
+
+    fun addTab() {
+        _uiState.update { state ->
+            val nextIdx = state.tabs.size
+            val updated = state.tabs + TabUiState(tabIndex = nextIdx)
+            bridgeHost.ensureTabCount(updated.size)
+            state.copy(tabs = updated, statusBanner = "Added Tab T${nextIdx + 1} (${updated.size} Tabs active)")
+        }
+    }
+
+    fun openFullscreen(tabIndex: Int) {
+        _uiState.update { it.copy(fullscreenTabIndex = tabIndex) }
+    }
+
+    fun closeFullscreen() {
+        _uiState.update { it.copy(fullscreenTabIndex = null) }
+    }
+
+    fun openTabLogs(tabIndex: Int) {
+        _uiState.update { it.copy(logModalTabIndex = tabIndex) }
+    }
+
+    fun closeTabLogs() {
+        _uiState.update { it.copy(logModalTabIndex = null) }
+    }
+
+    fun openVaultDialog() {
+        _uiState.update { it.copy(isVaultDialogOpen = true) }
+    }
+
+    fun closeVaultDialog() {
+        _uiState.update { it.copy(isVaultDialogOpen = false) }
+    }
+
+    fun clearBanner() {
+        _uiState.update { it.copy(statusBanner = null) }
+    }
+
+    fun startSingleTab() {
+        val state = _uiState.value
+        val password = state.passwordInput.trim()
+        if (password.isEmpty()) {
+            _uiState.update { it.copy(statusBanner = "Password is required before starting.") }
+            return
+        }
+        val lines = extractEmailLines(state.startEmailInput)
+        if (lines.isEmpty()) {
+            _uiState.update { it.copy(statusBanner = "Enter at least one valid email in Start Email.") }
+            return
+        }
+        val targetTab = state.tabs.firstOrNull { it.status != TabRunStatus.RUNNING }?.tabIndex ?: 0
+        startTabWithBulk(targetTab, lines.joinToString("\n"), password, state.selectedCountry.code)
+        _uiState.update { it.copy(statusBanner = "Started T${targetTab + 1} with ${lines.size} email(s).") }
+    }
+
+    fun runAllTabs() {
+        val state = _uiState.value
+        val password = state.passwordInput.trim()
+        if (password.isEmpty()) {
+            _uiState.update { it.copy(statusBanner = "Password is required before running all tabs.") }
+            return
+        }
+        val lines = extractEmailLines(state.startEmailInput)
+        if (lines.isEmpty()) {
+            _uiState.update { it.copy(statusBanner = "Paste one or more emails in Start Email to Run All.") }
+            return
+        }
+
+        val tabCount = state.tabs.size
+        val buckets = Array(tabCount) { mutableListOf<String>() }
+        lines.forEachIndexed { idx, line ->
+            buckets[idx % tabCount].add(line)
+        }
+
+        var launchedCount = 0
+        for (i in 0 until tabCount) {
+            if (buckets[i].isNotEmpty()) {
+                startTabWithBulk(i, buckets[i].joinToString("\n"), password, state.selectedCountry.code)
+                launchedCount++
+            }
+        }
+        _uiState.update {
+            it.copy(statusBanner = "Running ${lines.size} email(s) across $launchedCount isolated tab(s).")
+        }
+    }
+
+    fun stopTab(tabIndex: Int) {
+        val msg = JSONObject().apply { put("type", "STOP_RUN") }.toString()
+        bridgeHost.dispatchControl(tabIndex, msg)
+        updateTab(tabIndex) {
+            it.copy(status = TabRunStatus.STOPPED, currentStep = "stopped")
+        }
+    }
+
+    fun stopAllTabs() {
+        _uiState.value.tabs.forEach { tab ->
+            if (tab.status == TabRunStatus.RUNNING) {
+                stopTab(tab.tabIndex)
+            }
+        }
+        _uiState.update { it.copy(statusBanner = "Stopped all active tabs.") }
+    }
+
+    fun reloadTab(tabIndex: Int) {
+        webViewPool.reload(tabIndex)
+        appendTabLog(tabIndex, "[ACTION] Manual reload triggered for T${tabIndex + 1}", "info")
+    }
+
+    fun wipeTab(tabIndex: Int) {
+        val tab = _uiState.value.tabs.getOrNull(tabIndex)
+        if (tab?.status == TabRunStatus.RUNNING) {
+            stopTab(tabIndex)
+        }
+        updateTab(tabIndex) { it.copy(isWiping = true, currentStep = "wiping_session") }
+        bridgeHost.clearTabStorage(tabIndex)
+        webViewPool.wipeTab(tabIndex) {
+            updateTab(tabIndex) {
+                it.copy(
+                    status = TabRunStatus.PENDING,
+                    currentStep = "idle",
+                    detectedScreen = "",
+                    currentUrl = "about:blank",
+                    activeEmail = "",
+                    queueIndex = 0,
+                    queueTotal = 0,
+                    isLoadingPage = false,
+                    isWiping = false,
+                    logs = listOf(
+                        LogEntry(
+                            time = currentHms(),
+                            text = "[WIPE] Fresh isolated CookieManager & storage cleared for T${tabIndex + 1}.",
+                            level = "info"
+                        )
+                    )
+                )
+            }
+        }
+    }
+
+    fun wipeAllTabs() {
+        _uiState.value.tabs.forEach { wipeTab(it.tabIndex) }
+        _uiState.update { it.copy(statusBanner = "Wiped cookies & isolated storage across all tabs.") }
+    }
+
+    fun downloadVaultXlsx() {
+        val records = _uiState.value.vaultRecords
+        if (records.isEmpty()) {
+            _uiState.update { it.copy(statusBanner = "No vault records saved yet. Complete an account first.") }
+            return
+        }
+        _uiState.update { it.copy(isExportingXlsx = true) }
+        val json = serializeVault(records)
+        bridgeHost.exportVaultToXlsx(json) { bytes ->
+            if (bytes == null || bytes.isEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        isExportingXlsx = false,
+                        statusBanner = "Failed to generate XLSX workbook."
+                    )
+                }
+                return@exportVaultToXlsx
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                val res = XlsxSaver.saveToDownloads(getApplication(), bytes)
+                _uiState.update { state ->
+                    state.copy(
+                        isExportingXlsx = false,
+                        statusBanner = res.fold(
+                            onSuccess = { path -> "XLSX exported (${records.size} rows): $path" },
+                            onFailure = { err -> "XLSX save failed: ${err.message}" }
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteVault() {
+        _uiState.update { it.copy(vaultRecords = emptyList(), statusBanner = "Deleted all vault records.") }
+        prefs.edit().putString("vault_json", "[]").apply()
+        val clearMsg = JSONObject().apply { put("type", "CLEAR_VAULT") }.toString()
+        _uiState.value.tabs.forEach { tab ->
+            bridgeHost.dispatchControl(tab.tabIndex, clearMsg)
+        }
+    }
+
+    private fun startTabWithBulk(tabIndex: Int, bulkText: String, password: String, countryCode: String) {
+        val payload = JSONObject().apply {
+            put("type", "START_RUN")
+            put("password", password)
+            put("country", countryCode)
+            put("bulkText", bulkText)
+        }.toString()
+        updateTab(tabIndex) {
+            it.copy(status = TabRunStatus.RUNNING, currentStep = "starting...")
+        }
+        bridgeHost.dispatchControl(tabIndex, payload) { replyJson ->
+            try {
+                val obj = JSONObject(replyJson)
+                if (!obj.optBoolean("ok", true)) {
+                    val err = obj.optString("error", "Unable to start tab")
+                    updateTab(tabIndex) {
+                        it.copy(status = TabRunStatus.FAILED, currentStep = err)
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun handleTabStateUpdated(tabIndex: Int, stateJson: String) {
+        try {
+            val obj = JSONObject(stateJson)
+            val isRunning = obj.optBoolean("isRunning", false)
+            val currentStep = obj.optString("currentStep", "idle")
+            val completedCount = obj.optInt("completedCount", 0)
+            val currentIndex = obj.optInt("currentIndex", 0)
+            val queueArr = obj.optJSONArray("queue")
+            val queueTotal = queueArr?.length() ?: 0
+            val currentTask = obj.optJSONObject("currentTask")
+            val activeEmail = currentTask?.optString("email", "") ?: ""
+
+            val logsArr = obj.optJSONArray("logs")
+            val logs = mutableListOf<LogEntry>()
+            var lastDetectedScreen = ""
+            if (logsArr != null) {
+                for (i in 0 until logsArr.length()) {
+                    val item = logsArr.optJSONObject(i) ?: continue
+                    val txt = item.optString("text", "")
+                    val level = item.optString("level", "info")
+                    val time = item.optString("time", "--:--:--")
+                    logs.add(LogEntry(time = time, text = txt, level = level))
+                    if (txt.startsWith("[DETECT] ")) {
+                        lastDetectedScreen = txt.removePrefix("[DETECT] ").substringBefore(" ").trim()
+                    }
+                }
+            }
+
+            val tabVaultArr = obj.optJSONArray("vault")
+            val parsedTabVault = parseVaultJsonArray(tabVaultArr)
+            if (parsedTabVault.isNotEmpty()) {
+                mergeVaultRecords(parsedTabVault)
+            }
+
+            val hasRecentFailure = parsedTabVault.lastOrNull()?.status?.startsWith("Failed", ignoreCase = true) == true ||
+                parsedTabVault.lastOrNull()?.status?.startsWith("Timeout", ignoreCase = true) == true
+
+            val derivedStatus = when {
+                isRunning -> TabRunStatus.RUNNING
+                currentStep == "completed" && hasRecentFailure && completedCount == 0 -> TabRunStatus.FAILED
+                currentStep == "completed" -> TabRunStatus.SUCCESS
+                currentStep == "stopped" -> TabRunStatus.STOPPED
+                else -> TabRunStatus.PENDING
+            }
+
+            updateTab(tabIndex) { current ->
+                current.copy(
+                    status = derivedStatus,
+                    currentStep = currentStep,
+                    detectedScreen = lastDetectedScreen.ifEmpty { current.detectedScreen },
+                    activeEmail = activeEmail,
+                    completedCount = completedCount,
+                    queueTotal = queueTotal,
+                    queueIndex = currentIndex,
+                    logs = logs
+                )
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun mergeVaultRecords(newRecords: List<VaultRecord>) {
+        var changed = false
+        _uiState.update { state ->
+            val map = LinkedHashMap<String, VaultRecord>()
+            state.vaultRecords.forEach { map[it.uniqueKey] = it }
+            newRecords.forEach { rec ->
+                if (!map.containsKey(rec.uniqueKey)) {
+                    map[rec.uniqueKey] = rec
+                    changed = true
+                }
+            }
+            if (!changed) state else state.copy(vaultRecords = map.values.toList())
+        }
+        if (changed) {
+            prefs.edit().putString("vault_json", serializeVault(_uiState.value.vaultRecords)).apply()
+        }
+    }
+
+    private fun updateTab(tabIndex: Int, transform: (TabUiState) -> TabUiState) {
+        _uiState.update { state ->
+            if (tabIndex < 0 || tabIndex >= state.tabs.size) return@update state
+            val updated = state.tabs.toMutableList()
+            updated[tabIndex] = transform(updated[tabIndex])
+            state.copy(tabs = updated)
+        }
+    }
+
+    private fun appendTabLog(tabIndex: Int, text: String, level: String) {
+        updateTab(tabIndex) { tab ->
+            val updatedLogs = (tab.logs + LogEntry(currentHms(), text, level)).takeLast(400)
+            tab.copy(logs = updatedLogs)
+        }
+    }
+
+    private fun extractEmailLines(raw: String): List<String> {
+        val emailRegex = Regex("[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}", RegexOption.IGNORE_CASE)
+        val seen = HashSet<String>()
+        val result = mutableListOf<String>()
+        raw.lines().forEach { line ->
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEach
+            val match = emailRegex.find(trimmed) ?: return@forEach
+            val lower = match.value.lowercase()
+            if (seen.add(lower)) {
+                result.add(trimmed)
+            }
+        }
+        return result
+    }
+
+    private fun parseVaultJsonArray(arr: JSONArray?): List<VaultRecord> {
+        if (arr == null) return emptyList()
+        val list = mutableListOf<VaultRecord>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            list.add(
+                VaultRecord(
+                    email = o.optString("email", ""),
+                    password = o.optString("password", ""),
+                    country = o.optString("country", ""),
+                    phone = o.optString("phone", ""),
+                    totpSecret = o.optString("totpSecret", ""),
+                    twoFAStatus = o.optString("twoFAStatus", ""),
+                    emailDeletedStatus = o.optString("emailDeletedStatus", ""),
+                    status = o.optString("status", ""),
+                    timestamp = o.optString("timestamp", "")
+                )
+            )
+        }
+        return list
+    }
+
+    private fun deserializeVault(raw: String): List<VaultRecord> {
+        return try {
+            parseVaultJsonArray(JSONArray(raw))
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun serializeVault(records: List<VaultRecord>): String {
+        val arr = JSONArray()
+        records.forEach { rec ->
+            arr.put(
+                JSONObject().apply {
+                    put("email", rec.email)
+                    put("password", rec.password)
+                    put("country", rec.country)
+                    put("phone", rec.phone)
+                    put("totpSecret", rec.totpSecret)
+                    put("twoFAStatus", rec.twoFAStatus)
+                    put("emailDeletedStatus", rec.emailDeletedStatus)
+                    put("status", rec.status)
+                    put("timestamp", rec.timestamp)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun currentHms(): String {
+        val cal = java.util.Calendar.getInstance()
+        return String.format(
+            java.util.Locale.US,
+            "%02d:%02d:%02d",
+            cal.get(java.util.Calendar.HOUR_OF_DAY),
+            cal.get(java.util.Calendar.MINUTE),
+            cal.get(java.util.Calendar.SECOND)
+        )
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        webViewPool.destroyAll()
+        bridgeHost.destroy()
+    }
+}
