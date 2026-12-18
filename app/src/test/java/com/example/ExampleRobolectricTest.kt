@@ -1,7 +1,14 @@
 package com.example
 
 import android.content.Context
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.test.core.app.ApplicationProvider
+import com.example.engine.ExtensionAssetProvider
+import com.example.engine.TabCookieIsolationManager
+import com.example.engine.TabWebViewPool
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -17,5 +24,39 @@ class ExampleRobolectricTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
     assertTrue("Expected non-blank app_name", appName.isNotBlank())
+  }
+
+  @Test
+  fun `webview pool disables zoom and configures match parent and viewport script`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val pool = TabWebViewPool(
+      context = context,
+      assetProvider = ExtensionAssetProvider(context),
+      isolationManager = TabCookieIsolationManager(),
+      onPageStateChanged = { _, _, _ -> },
+      onContentMessage = { _, _, _, _ -> },
+      onBrowserError = { _, _ -> }
+    )
+
+    val wv = pool.getOrCreateWebView(0)
+    assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, wv.layoutParams.width)
+    assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, wv.layoutParams.height)
+    assertFalse(wv.settings.supportZoom())
+    assertFalse(wv.settings.builtInZoomControls)
+    assertFalse(wv.settings.displayZoomControls)
+    assertTrue(wv.settings.useWideViewPort)
+    assertTrue(wv.settings.loadWithOverviewMode)
+
+    val container = FrameLayout(context)
+    pool.attachToContainer(0, container)
+    assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, container.layoutParams.width)
+    assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, container.layoutParams.height)
+    assertEquals(1, container.childCount)
+    assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, container.getChildAt(0).layoutParams.width)
+    assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, container.getChildAt(0).layoutParams.height)
+
+    assertTrue(TabWebViewPool.VIEWPORT_AND_FIT_JS.contains("width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"))
+    assertTrue(TabWebViewPool.VIEWPORT_AND_FIT_JS.contains("max-width: 100% !important"))
+    pool.destroyAll()
   }
 }

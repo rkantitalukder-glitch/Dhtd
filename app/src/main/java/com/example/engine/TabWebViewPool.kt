@@ -69,11 +69,17 @@ class TabWebViewPool(
             MutableContextWrapper(context.applicationContext)
         }
         val wv = WebView(wrapper)
+        wv.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
         isolationManager.bindIsolatedProfile(tabIndex, wv)
 
         wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         wv.isHorizontalScrollBarEnabled = false
         wv.isVerticalScrollBarEnabled = true
+        wv.isScrollContainer = true
+        wv.setInitialScale(100)
 
         with(wv.settings) {
             javaScriptEnabled = true
@@ -83,6 +89,7 @@ class TabWebViewPool(
             displayZoomControls = false
             useWideViewPort = true
             loadWithOverviewMode = true
+            textZoom = 100
             javaScriptCanOpenWindowsAutomatically = true
             setSupportMultipleWindows(true)
             allowFileAccess = false
@@ -139,13 +146,21 @@ class TabWebViewPool(
                 onPageStateChanged(tabIndex, safeUrl, "loading")
             }
 
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                super.onPageCommitVisible(view, url)
+                view?.evaluateJavascript(VIEWPORT_AND_FIT_JS, null)
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 val safeUrl = url ?: ""
                 tabUrls[tabIndex] = safeUrl
                 tabStatuses[tabIndex] = "complete"
-                if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) && view != null) {
-                    view.evaluateJavascript(docStartScript, null)
+                if (view != null) {
+                    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                        view.evaluateJavascript(docStartScript, null)
+                    }
+                    view.evaluateJavascript(VIEWPORT_AND_FIT_JS, null)
                 }
                 onPageStateChanged(tabIndex, safeUrl, "complete")
             }
@@ -210,6 +225,20 @@ class TabWebViewPool(
                 wrapper.baseContext = container.context
             }
         }
+        val containerLp = container.layoutParams
+        if (containerLp == null) {
+            container.layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        } else if (containerLp.width != ViewGroup.LayoutParams.MATCH_PARENT ||
+            containerLp.height != ViewGroup.LayoutParams.MATCH_PARENT
+        ) {
+            containerLp.width = ViewGroup.LayoutParams.MATCH_PARENT
+            containerLp.height = ViewGroup.LayoutParams.MATCH_PARENT
+            container.layoutParams = containerLp
+        }
+
         val currentParent = wv.parent as? ViewGroup
         if (currentParent !== container) {
             currentParent?.removeView(wv)
@@ -221,6 +250,20 @@ class TabWebViewPool(
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
             )
+            wv.setInitialScale(100)
+            wv.requestLayout()
+        } else {
+            val wvLp = wv.layoutParams
+            if (wvLp == null ||
+                wvLp.width != ViewGroup.LayoutParams.MATCH_PARENT ||
+                wvLp.height != ViewGroup.LayoutParams.MATCH_PARENT
+            ) {
+                wv.layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                wv.requestLayout()
+            }
         }
     }
 
@@ -341,5 +384,35 @@ class TabWebViewPool(
             } catch (_: Throwable) {
             }
         }
+    }
+
+    companion object {
+        internal const val VIEWPORT_AND_FIT_JS = """
+            (function() {
+                try {
+                    var viewportContent = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
+                    var meta = document.querySelector('meta[name="viewport"]');
+                    if (!meta) {
+                        meta = document.createElement('meta');
+                        meta.setAttribute('name', 'viewport');
+                        var metaParent = document.head || document.documentElement;
+                        if (metaParent) metaParent.appendChild(meta);
+                    }
+                    if (meta) {
+                        meta.setAttribute('content', viewportContent);
+                    }
+                    var styleId = 'meta-auto-pro-viewport-fit';
+                    if (!document.getElementById(styleId)) {
+                        var style = document.createElement('style');
+                        style.id = styleId;
+                        style.textContent =
+                            'html, body { max-width: 100% !important; overflow-x: hidden !important; box-sizing: border-box !important; } ' +
+                            'img, table, video, canvas, pre, code { max-width: 100% !important; }';
+                        var styleParent = document.head || document.documentElement;
+                        if (styleParent) styleParent.appendChild(style);
+                    }
+                } catch (e) {}
+            })();
+        """
     }
 }

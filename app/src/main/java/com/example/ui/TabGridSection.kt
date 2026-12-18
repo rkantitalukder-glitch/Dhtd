@@ -74,16 +74,16 @@ fun TabGridSection(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 8.dp)
+            .padding(horizontal = 4.dp)
     ) {
         val cols = gridColumns.count
         val rows = tabs.chunked(cols)
         val rowCount = rows.size.coerceAtLeast(1)
-        val spacing = 6.dp
+        val spacing = 4.dp
         val minCardHeight = when (gridColumns) {
-            GridColumns.THREE -> 178.dp
-            GridColumns.TWO -> 230.dp
-            GridColumns.ONE -> 300.dp
+            GridColumns.THREE -> 210.dp
+            GridColumns.TWO -> 250.dp
+            GridColumns.ONE -> 320.dp
         }
         val availablePerRow = ((maxHeight - spacing * (rowCount - 1)) / rowCount)
         val cardHeight: Dp = if (availablePerRow > minCardHeight) availablePerRow else minCardHeight
@@ -123,7 +123,7 @@ fun TabGridSection(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
         }
     }
 }
@@ -149,38 +149,34 @@ private fun TabMiniBrowserCard(
 
     GlassCard(
         modifier = modifier.testTag("tab_card_${tab.tabIndex}"),
-        cornerRadius = 14.dp,
+        cornerRadius = 10.dp,
         borderBrush = borderBrush
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Card Header: T1 + Status + Reload/Wipe/Full
-            Column(
+            // Single Ultra-Compact Card Header Bar: T1 + Status + Reload/Wipe/Full
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF0E1422).copy(alpha = 0.92f))
-                    .padding(horizontal = 5.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                    .background(Color(0xFF0E1422).copy(alpha = 0.94f))
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = if (isCompact) 10.sp else 11.sp
-                        ),
-                        color = NeonCyan
-                    )
-                    StatusPill(status = tab.status)
-                }
+                Text(
+                    text = tab.label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = if (isCompact) 9.sp else 11.sp
+                    ),
+                    color = NeonCyan,
+                    maxLines = 1
+                )
+                StatusPill(status = tab.status, compact = isCompact)
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     MiniActionPill(
                         label = "Reload",
@@ -212,57 +208,32 @@ private fun TabMiniBrowserCard(
                 }
             }
 
-            // Phase / Detected Screen / Active Email Strip
-            val stepSummary = buildString {
-                if (tab.detectedScreen.isNotEmpty() && tab.detectedScreen != "UNKNOWN") {
-                    append(tab.detectedScreen)
-                } else {
-                    append(tab.currentStep)
-                }
-                if (tab.queueTotal > 0) {
-                    append(" • ${tab.completedCount}/${tab.queueTotal}")
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF0A0F1A).copy(alpha = 0.85f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = stepSummary,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
-                    color = if (tab.status == TabRunStatus.RUNNING) NeonCyan else MutedSlate,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
             if (tab.isLoadingPage || tab.isWiping) {
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(2.dp),
+                        .height(1.5.dp),
                     color = NeonCyan,
                     trackColor = Color.Transparent
                 )
             }
 
-            // Live WebView Viewport (Zoom disabled, fits screen)
+            // Live WebView Viewport (Full remaining space, zero padding/margin, zoom disabled)
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
+                    .fillMaxSize()
                     .background(Color(0xFF07090F))
             ) {
                 if (!isFullscreenActive) {
                     AndroidView(
                         factory = { ctx ->
-                            FrameLayout(ctx).also { container ->
-                                webViewPool.attachToContainer(tab.tabIndex, container)
+                            FrameLayout(ctx).apply {
+                                layoutParams = FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT
+                                )
+                                webViewPool.attachToContainer(tab.tabIndex, this)
                             }
                         },
                         update = { container ->
@@ -276,7 +247,7 @@ private fun TabMiniBrowserCard(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "Fullscreen Active",
+                            text = "Fullscreen",
                             style = MaterialTheme.typography.labelSmall,
                             color = NeonCyan
                         )
@@ -284,30 +255,35 @@ private fun TabMiniBrowserCard(
                 }
             }
 
-            // Live Log Strip (tap to inspect full logs)
+            // Ultra-slim Live Status / Log Strip (tap to inspect full logs)
             val lastLog = tab.logs.lastOrNull()
+            val stepLabel = if (tab.detectedScreen.isNotEmpty() && tab.detectedScreen != "UNKNOWN") {
+                tab.detectedScreen
+            } else {
+                tab.currentStep
+            }
+            val footerText = lastLog?.let { "[${it.time}] ${it.text}" } ?: stepLabel
             val logColor = when (lastLog?.level) {
                 "success" -> StatusSuccess
                 "warn" -> StatusWarning
                 "error" -> StatusFailed
-                else -> SoftWhite.copy(alpha = 0.8f)
+                else -> if (tab.status == TabRunStatus.RUNNING) NeonCyan else MutedSlate
             }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color(0xFF090D16).copy(alpha = 0.95f))
-                    .border(0.5.dp, GlassBorderLight)
                     .clickable(onClick = onOpenLogs)
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
                     .testTag("tab_log_strip_${tab.tabIndex}")
             ) {
                 Text(
-                    text = lastLog?.let { "[${it.time}] ${it.text}" } ?: "Tap for live logs (${tab.label})",
+                    text = footerText,
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 8.5.sp
+                        fontSize = 7.5.sp
                     ),
-                    color = if (lastLog != null) logColor else MutedSlate,
+                    color = logColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -326,19 +302,19 @@ private fun MiniActionPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(7.dp)
+    val shape = RoundedCornerShape(5.dp)
     Row(
         modifier = modifier
             .testTag(testTag)
             .clip(shape)
             .background(accent.copy(alpha = 0.14f))
-            .border(0.8.dp, accent.copy(alpha = 0.45f), shape)
+            .border(0.7.dp, accent.copy(alpha = 0.45f), shape)
             .clickable(
                 indication = ripple(color = accent),
                 interactionSource = null,
                 onClick = onClick
             )
-            .padding(horizontal = if (showLabel) 6.dp else 4.dp, vertical = 4.dp),
+            .padding(horizontal = if (showLabel) 4.dp else 1.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
@@ -346,7 +322,7 @@ private fun MiniActionPill(
             imageVector = icon,
             contentDescription = label,
             tint = accent,
-            modifier = Modifier.size(12.dp)
+            modifier = Modifier.size(if (showLabel) 12.dp else 11.dp)
         )
         if (showLabel) {
             Text(

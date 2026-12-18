@@ -311,7 +311,8 @@ fun GlassChipButton(
 @Composable
 fun StatusPill(
     status: TabRunStatus,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     val color = when (status) {
         TabRunStatus.PENDING -> StatusPending
@@ -324,21 +325,24 @@ fun StatusPill(
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
             .background(color.copy(alpha = 0.16f))
-            .border(1.dp, color.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .border(if (compact) 0.7.dp else 1.dp, color.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+            .padding(
+                horizontal = if (compact) 4.dp else 6.dp,
+                vertical = if (compact) 1.dp else 2.dp
+            ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp)
     ) {
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(50))
                 .background(color)
-                .padding(3.dp)
+                .padding(if (compact) 2.dp else 3.dp)
         )
         Text(
             text = status.label,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 9.5.sp,
+                fontSize = if (compact) 7.5.sp else 9.5.sp,
                 fontWeight = FontWeight.Bold
             ),
             color = color,

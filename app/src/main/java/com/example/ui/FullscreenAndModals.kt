@@ -178,8 +178,12 @@ fun FullscreenTabOverlay(
                 // Live WebView re-parented seamlessly
                 AndroidView(
                     factory = { ctx ->
-                        FrameLayout(ctx).also { container ->
-                            webViewPool.attachToContainer(tab.tabIndex, container)
+                        FrameLayout(ctx).apply {
+                            layoutParams = FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT
+                            )
+                            webViewPool.attachToContainer(tab.tabIndex, this)
                         }
                     },
                     update = { container ->
@@ -187,7 +191,7 @@ fun FullscreenTabOverlay(
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth()
+                        .fillMaxSize()
                 )
 
                 // Live Bottom Log Bar
