@@ -33,65 +33,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(loadInitialUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
-    lateinit var webViewPool: TabWebViewPool
-        private set
+    private val bridgeHost: ExtensionBridgeHost = ExtensionBridgeHost(
+        context = application,
+        assetProvider = assetProvider,
+        onStateUpdatedFromJs = { tabIndex, stateJson ->
+            handleTabStateUpdated(tabIndex, stateJson)
+        },
+        onNavigateTab = { tabIndex, url ->
+            webViewPool.navigate(tabIndex, url)
+        },
+        onReloadTab = { tabIndex ->
+            webViewPool.reload(tabIndex)
+        },
+        onGetTabUrl = { tabIndex ->
+            webViewPool.getTabUrl(tabIndex)
+        },
+        onGetTabStatus = { tabIndex ->
+            webViewPool.getTabStatus(tabIndex)
+        },
+        onSendToTabContent = { tabIndex, msgJson ->
+            webViewPool.sendToContent(tabIndex, msgJson)
+        },
+        onReplyToContent = { tabIndex, callbackId, respJson ->
+            webViewPool.replyToContent(tabIndex, callbackId, respJson)
+        },
+        onKickContentScript = { tabIndex ->
+            webViewPool.kickContentScript(tabIndex)
+        }
+    )
 
-    private lateinit var bridgeHost: ExtensionBridgeHost
+    val webViewPool: TabWebViewPool = TabWebViewPool(
+        context = application,
+        assetProvider = assetProvider,
+        isolationManager = isolationManager,
+        onPageStateChanged = { tabIndex, url, status ->
+            updateTab(tabIndex) {
+                it.copy(
+                    currentUrl = url,
+                    isLoadingPage = status == "loading"
+                )
+            }
+            bridgeHost.notifyTabUpdated(tabIndex, url, status)
+        },
+        onContentMessage = { tabIndex, msgJson, callbackId, frameUrl ->
+            bridgeHost.dispatchFromContent(tabIndex, msgJson, callbackId, frameUrl)
+        },
+        onBrowserError = { tabIndex, failUrl ->
+            updateTab(tabIndex) {
+                it.copy(currentUrl = failUrl, isLoadingPage = false)
+            }
+            bridgeHost.notifyTabUpdated(tabIndex, failUrl, "complete")
+        }
+    )
 
     init {
-        bridgeHost = ExtensionBridgeHost(
-            context = application,
-            assetProvider = assetProvider,
-            onStateUpdatedFromJs = { tabIndex, stateJson ->
-                handleTabStateUpdated(tabIndex, stateJson)
-            },
-            onNavigateTab = { tabIndex, url ->
-                webViewPool.navigate(tabIndex, url)
-            },
-            onReloadTab = { tabIndex ->
-                webViewPool.reload(tabIndex)
-            },
-            onGetTabUrl = { tabIndex ->
-                webViewPool.getTabUrl(tabIndex)
-            },
-            onGetTabStatus = { tabIndex ->
-                webViewPool.getTabStatus(tabIndex)
-            },
-            onSendToTabContent = { tabIndex, msgJson ->
-                webViewPool.sendToContent(tabIndex, msgJson)
-            },
-            onReplyToContent = { tabIndex, callbackId, respJson ->
-                webViewPool.replyToContent(tabIndex, callbackId, respJson)
-            },
-            onKickContentScript = { tabIndex ->
-                webViewPool.kickContentScript(tabIndex)
-            }
-        )
-
-        webViewPool = TabWebViewPool(
-            context = application,
-            assetProvider = assetProvider,
-            isolationManager = isolationManager,
-            onPageStateChanged = { tabIndex, url, status ->
-                updateTab(tabIndex) {
-                    it.copy(
-                        currentUrl = url,
-                        isLoadingPage = status == "loading"
-                    )
-                }
-                bridgeHost.notifyTabUpdated(tabIndex, url, status)
-            },
-            onContentMessage = { tabIndex, msgJson, callbackId, frameUrl ->
-                bridgeHost.dispatchFromContent(tabIndex, msgJson, callbackId, frameUrl)
-            },
-            onBrowserError = { tabIndex, failUrl ->
-                updateTab(tabIndex) {
-                    it.copy(currentUrl = failUrl, isLoadingPage = false)
-                }
-                bridgeHost.notifyTabUpdated(tabIndex, failUrl, "complete")
-            }
-        )
-
         bridgeHost.initialize(_uiState.value.tabs.size)
         bridgeHost.setFinalApiBase(_uiState.value.finalApiInput)
     }

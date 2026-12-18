@@ -58,7 +58,6 @@ class ExtensionBridgeHost(
                 }
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
-                settings.databaseEnabled = true
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 settings.userAgentString = BROWSER_USER_AGENT
                 webViewClient = object : WebViewClient() {

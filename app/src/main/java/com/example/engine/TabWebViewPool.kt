@@ -78,7 +78,6 @@ class TabWebViewPool(
         with(wv.settings) {
             javaScriptEnabled = true
             domStorageEnabled = true
-            databaseEnabled = true
             setSupportZoom(false)
             builtInZoomControls = false
             displayZoomControls = false
