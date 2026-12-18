@@ -120,5 +120,10 @@ class ExampleRobolectricTest {
       cooldownNextEmail = "next@mailto.plus"
     )
     assertEquals(30, cooldownTab.cooldownSecondsRemaining)
+
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val contentJs = ExtensionAssetProvider(context).readAsset("content.js")
+    assertTrue(contentJs.contains("MUSE_CONFIRM_AGE"))
+    assertTrue(contentJs.contains("choose a secure way to confirm your age"))
   }
 }

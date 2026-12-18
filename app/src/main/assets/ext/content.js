@@ -1224,11 +1224,21 @@
     } else if (urlLower.indexOf("muse.ai") !== -1) {
       if (textHasAny(bodyLower, ["join waitlist", "join the waitlist", "you're on the waitlist"])) {
         screenId = "MUSE_WAITLIST";
+      } else if (
+        textHasAny(bodyLower, ["confirm your age"]) &&
+        textHasAny(bodyLower, ["choose a secure way to confirm your age", "take a video selfie", "upload id photos", "use a credit card", "add an instagram profile"])
+      ) {
+        screenId = "MUSE_CONFIRM_AGE";
       } else if (task.email && findClickableContainingEmail(task.email, document)) {
         screenId = "MUSE_EMAIL_SELECT";
       }
     } else if (urlLower.indexOf("auth.meta.com") !== -1) {
-      if (textHasAny(rootLower, ["create a new password"]) || (passwordInputs.length > 0 && textHasAny(bodyLower, ["create a new password"]))) {
+      if (
+        textHasAny(bodyLower, ["confirm your age"]) &&
+        textHasAny(bodyLower, ["choose a secure way to confirm your age", "take a video selfie", "upload id photos", "use a credit card", "add an instagram profile"])
+      ) {
+        screenId = "MUSE_CONFIRM_AGE";
+      } else if (textHasAny(rootLower, ["create a new password"]) || (passwordInputs.length > 0 && textHasAny(bodyLower, ["create a new password"]))) {
         screenId = "CREATE_NEW_PASSWORD";
       } else if (textHasAny(rootLower, ["confirm your account", "enter that code", "we sent a code"])) {
         screenId = "FORGOT_PASSWORD_OTP";
@@ -2187,15 +2197,25 @@
       var sc = detectScreenState(session);
       logger.detect(sc);
 
+      var isWaitlistReady =
+        pageHasAnyText(["join waitlist", "join the waitlist", "you're on the waitlist"]) &&
+        (Boolean(findClickableByTexts(["Join waitlist"], document)) || pageHasAnyText(["you're on the waitlist"]));
+      var isConfirmAgeReady =
+        pageHasAnyText(["confirm your age"]) &&
+        pageHasAnyText(["choose a secure way to confirm your age", "take a video selfie", "upload id photos", "use a credit card", "add an instagram profile"]);
+
       if (
         readyCheck.ready &&
         !readyCheck.networkIssue &&
         document.readyState === "complete" &&
         isPageSettled(document) &&
-        pageHasAnyText(["join waitlist", "join the waitlist", "you're on the waitlist"]) &&
-        (Boolean(findClickableByTexts(["Join waitlist"], document)) || pageHasAnyText(["you're on the waitlist"]))
+        (isWaitlistReady || isConfirmAgeReady)
       ) {
-        logger.verify("Waitlist screen settled on muse.ai/access -> opening 2FA URL");
+        logger.verify(
+          isConfirmAgeReady
+            ? "Confirm your age screen settled on muse.ai -> opening 2FA URL"
+            : "Waitlist screen settled on muse.ai/access -> opening 2FA URL"
+        );
         await sendMsg({
           type: "PHASE_COMPLETE",
           runId: session.runId,
