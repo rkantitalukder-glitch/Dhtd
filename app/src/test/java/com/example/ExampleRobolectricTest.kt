@@ -55,8 +55,17 @@ class ExampleRobolectricTest {
     assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, container.getChildAt(0).layoutParams.width)
     assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, container.getChildAt(0).layoutParams.height)
 
-    assertTrue(TabWebViewPool.VIEWPORT_AND_FIT_JS.contains("width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"))
+    assertTrue(TabWebViewPool.VIEWPORT_AND_FIT_JS.contains("width=412, initial-scale=0.28"))
     assertTrue(TabWebViewPool.VIEWPORT_AND_FIT_JS.contains("max-width: 100% !important"))
+
+    val miniSpec = TabWebViewPool.computeViewportSpecForWidthPx(widthPx = 330, density = 3.0f)
+    assertEquals(27, miniSpec.scalePercent)
+    assertTrue(miniSpec.metaContent.contains("width=412"))
+    assertTrue(miniSpec.metaContent.contains("initial-scale=0.267"))
+
+    val fullSpec = TabWebViewPool.computeViewportSpecForWidthPx(widthPx = 1080, density = 3.0f)
+    assertEquals(100, fullSpec.scalePercent)
+    assertTrue(fullSpec.metaContent.contains("width=device-width, initial-scale=1.0"))
     pool.destroyAll()
   }
 }

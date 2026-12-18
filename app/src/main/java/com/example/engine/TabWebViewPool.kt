@@ -21,7 +21,9 @@ import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
 
 /**
  * Pool of persistent, browser-grade WebViews (T1..T6+) with:
@@ -47,6 +49,7 @@ class TabWebViewPool(
     private val tabStatuses = ConcurrentHashMap<Int, String>()
     private val frameProxies = ConcurrentHashMap<Int, MutableMap<String, JavaScriptReplyProxy>>()
     private val replyProxyByCallback = ConcurrentHashMap<String, JavaScriptReplyProxy>()
+    private val lastViewportSpecs = ConcurrentHashMap<Int, ViewportSpec>()
 
     init {
         mainHandler.post {
@@ -79,7 +82,11 @@ class TabWebViewPool(
         wv.isHorizontalScrollBarEnabled = false
         wv.isVerticalScrollBarEnabled = true
         wv.isScrollContainer = true
-        wv.setInitialScale(100)
+        val initialSpec = computeViewportSpecForWidthPx(
+            wv.width,
+            context.resources.displayMetrics.density
+        )
+        wv.setInitialScale(initialSpec.scalePercent)
 
         with(wv.settings) {
             javaScriptEnabled = true
@@ -90,6 +97,7 @@ class TabWebViewPool(
             useWideViewPort = true
             loadWithOverviewMode = true
             textZoom = 100
+            layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
             javaScriptCanOpenWindowsAutomatically = true
             setSupportMultipleWindows(true)
             allowFileAccess = false
@@ -102,6 +110,17 @@ class TabWebViewPool(
         val docStartScript = assetProvider.documentStartContentScript
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(wv, docStartScript, setOf("*"))
+            WebViewCompat.addDocumentStartJavaScript(wv, VIEWPORT_AND_FIT_JS, setOf("*"))
+        }
+
+        wv.addOnLayoutChangeListener { v, left, _, right, _, oldLeft, _, oldRight, _ ->
+            val newW = right - left
+            val oldW = oldRight - oldLeft
+            if (newW > 0 && newW != oldW) {
+                v.post {
+                    applyResponsiveViewport(tabIndex, wv, forceEval = false)
+                }
+            }
         }
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
@@ -143,12 +162,17 @@ class TabWebViewPool(
                 tabUrls[tabIndex] = safeUrl
                 tabStatuses[tabIndex] = "loading"
                 frameProxies[tabIndex]?.clear()
+                if (view != null) {
+                    applyResponsiveViewport(tabIndex, view, forceEval = true)
+                }
                 onPageStateChanged(tabIndex, safeUrl, "loading")
             }
 
             override fun onPageCommitVisible(view: WebView?, url: String?) {
                 super.onPageCommitVisible(view, url)
-                view?.evaluateJavascript(VIEWPORT_AND_FIT_JS, null)
+                if (view != null) {
+                    applyResponsiveViewport(tabIndex, view, forceEval = true)
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -160,7 +184,7 @@ class TabWebViewPool(
                     if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                         view.evaluateJavascript(docStartScript, null)
                     }
-                    view.evaluateJavascript(VIEWPORT_AND_FIT_JS, null)
+                    applyResponsiveViewport(tabIndex, view, forceEval = true)
                 }
                 onPageStateChanged(tabIndex, safeUrl, "complete")
             }
@@ -218,6 +242,23 @@ class TabWebViewPool(
         return wv
     }
 
+    private fun applyResponsiveViewport(tabIndex: Int, wv: WebView, forceEval: Boolean) {
+        val density = wv.resources?.displayMetrics?.density ?: context.resources.displayMetrics.density
+        val spec = computeViewportSpecForWidthPx(wv.width, density)
+        val previous = lastViewportSpecs[tabIndex]
+        if (!forceEval && previous == spec) return
+        lastViewportSpecs[tabIndex] = spec
+        wv.setInitialScale(spec.scalePercent)
+        val qContent = JSONObject.quote(spec.metaContent)
+        val script = buildString {
+            append("window.__META_VIEWPORT_CONTENT__ = ").append(qContent).append(";\n")
+            append("if (window.__metaApplyViewport) { window.__metaApplyViewport(").append(qContent).append("); } else {\n")
+            append(VIEWPORT_AND_FIT_JS)
+            append("\n}")
+        }
+        wv.evaluateJavascript(script, null)
+    }
+
     fun attachToContainer(tabIndex: Int, container: ViewGroup) {
         val wv = getOrCreateWebView(tabIndex)
         contextWrappers[tabIndex]?.let { wrapper ->
@@ -250,8 +291,8 @@ class TabWebViewPool(
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
             )
-            wv.setInitialScale(100)
             wv.requestLayout()
+            wv.post { applyResponsiveViewport(tabIndex, wv, forceEval = true) }
         } else {
             val wvLp = wv.layoutParams
             if (wvLp == null ||
@@ -387,30 +428,96 @@ class TabWebViewPool(
     }
 
     companion object {
+        internal const val VIRTUAL_MOBILE_WIDTH_PX = 412f
+        internal const val FULLSCREEN_WIDTH_THRESHOLD_DP = 340f
+
+        internal data class ViewportSpec(
+            val metaContent: String,
+            val scalePercent: Int
+        )
+
+        internal fun computeViewportSpecForWidthPx(widthPx: Int, density: Float): ViewportSpec {
+            if (widthPx <= 0 || density <= 0f) {
+                return ViewportSpec(
+                    metaContent = "width=412, initial-scale=0.28, minimum-scale=0.28, maximum-scale=0.28, user-scalable=no",
+                    scalePercent = 28
+                )
+            }
+            val widthDp = widthPx / density
+            return if (widthDp < FULLSCREEN_WIDTH_THRESHOLD_DP) {
+                val rawScale = (widthDp / VIRTUAL_MOBILE_WIDTH_PX).coerceIn(0.20f, 0.95f)
+                val scaleStr = String.format(Locale.US, "%.3f", rawScale)
+                val scalePct = (rawScale * 100f).roundToInt().coerceIn(20, 95)
+                ViewportSpec(
+                    metaContent = "width=${VIRTUAL_MOBILE_WIDTH_PX.toInt()}, initial-scale=$scaleStr, minimum-scale=$scaleStr, maximum-scale=$scaleStr, user-scalable=no",
+                    scalePercent = scalePct
+                )
+            } else {
+                ViewportSpec(
+                    metaContent = "width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no",
+                    scalePercent = 100
+                )
+            }
+        }
+
         internal const val VIEWPORT_AND_FIT_JS = """
             (function() {
                 try {
-                    var viewportContent = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
-                    var meta = document.querySelector('meta[name="viewport"]');
-                    if (!meta) {
-                        meta = document.createElement('meta');
-                        meta.setAttribute('name', 'viewport');
-                        var metaParent = document.head || document.documentElement;
-                        if (metaParent) metaParent.appendChild(meta);
+                    if (window !== window.top) return;
+                    var STYLE_ID = 'meta-auto-pro-viewport-fit';
+                    function ensureStyle() {
+                        try {
+                            if (document.getElementById(STYLE_ID)) return;
+                            var parent = document.head || document.documentElement;
+                            if (!parent) return;
+                            var style = document.createElement('style');
+                            style.id = STYLE_ID;
+                            style.textContent =
+                                'html, body { max-width: 100% !important; overflow-x: hidden !important; box-sizing: border-box !important; } ' +
+                                'img, table, video, canvas, pre, code { max-width: 100% !important; }';
+                            parent.appendChild(style);
+                        } catch (e) {}
                     }
-                    if (meta) {
-                        meta.setAttribute('content', viewportContent);
+                    function applyViewport(content) {
+                        try {
+                            if (content) window.__META_VIEWPORT_CONTENT__ = content;
+                            var target = window.__META_VIEWPORT_CONTENT__ ||
+                                'width=412, initial-scale=0.28, minimum-scale=0.28, maximum-scale=0.28, user-scalable=no';
+                            var metas = document.querySelectorAll('meta[name="viewport"]');
+                            var meta = metas.length > 0 ? metas[0] : null;
+                            for (var i = 1; i < metas.length; i++) {
+                                try { metas[i].parentNode && metas[i].parentNode.removeChild(metas[i]); } catch (e) {}
+                            }
+                            if (!meta) {
+                                var parent = document.head || document.documentElement;
+                                if (parent) {
+                                    meta = document.createElement('meta');
+                                    meta.setAttribute('name', 'viewport');
+                                    parent.appendChild(meta);
+                                }
+                            }
+                            if (meta && meta.getAttribute('content') !== target) {
+                                meta.setAttribute('content', target);
+                            }
+                            ensureStyle();
+                        } catch (e) {}
                     }
-                    var styleId = 'meta-auto-pro-viewport-fit';
-                    if (!document.getElementById(styleId)) {
-                        var style = document.createElement('style');
-                        style.id = styleId;
-                        style.textContent =
-                            'html, body { max-width: 100% !important; overflow-x: hidden !important; box-sizing: border-box !important; } ' +
-                            'img, table, video, canvas, pre, code { max-width: 100% !important; }';
-                        var styleParent = document.head || document.documentElement;
-                        if (styleParent) styleParent.appendChild(style);
+                    window.__metaApplyViewport = applyViewport;
+                    if (!window.__META_VIEWPORT_OBSERVER__ && typeof MutationObserver !== 'undefined') {
+                        window.__META_VIEWPORT_OBSERVER__ = new MutationObserver(function() {
+                            applyViewport();
+                        });
+                        var root = document.documentElement || document;
+                        if (root) {
+                            window.__META_VIEWPORT_OBSERVER__.observe(root, {
+                                childList: true,
+                                subtree: true,
+                                attributes: true,
+                                attributeFilter: ['content', 'name']
+                            });
+                        }
                     }
+                    applyViewport();
                 } catch (e) {}
             })();
         """
