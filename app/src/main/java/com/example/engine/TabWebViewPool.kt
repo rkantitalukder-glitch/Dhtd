@@ -163,9 +163,6 @@ class TabWebViewPool(
                 tabUrls[tabIndex] = safeUrl
                 tabStatuses[tabIndex] = "loading"
                 frameProxies[tabIndex]?.clear()
-                if (view != null) {
-                    applyResponsiveViewport(tabIndex, view, forceEval = true)
-                }
                 onPageStateChanged(tabIndex, safeUrl, "loading")
             }
 
@@ -193,14 +190,16 @@ class TabWebViewPool(
             override fun onScaleChanged(view: WebView?, oldScale: Float, newScale: Float) {
                 super.onScaleChanged(view, oldScale, newScale)
                 val wvSafe = view ?: return
+                val currentUrl = tabUrls[tabIndex].orEmpty()
+                if (currentUrl.isEmpty() || currentUrl == "about:blank") return
                 val density = wvSafe.resources?.displayMetrics?.density ?: context.resources.displayMetrics.density
                 val spec = computeViewportSpecForWidthPx(wvSafe.width, density)
                 val expected = spec.scalePercent / 100f
                 val normalized = if (newScale > 10f) newScale / 100f else newScale
-                if (kotlin.math.abs(normalized - expected) > 0.04f) {
+                if (kotlin.math.abs(normalized - expected) > 0.05f) {
                     val now = android.os.SystemClock.uptimeMillis()
                     val last = lastScaleBounceMs[tabIndex] ?: 0L
-                    if (now - last > 120L) {
+                    if (now - last > 600L) {
                         lastScaleBounceMs[tabIndex] = now
                         wvSafe.post {
                             applyResponsiveViewport(tabIndex, wvSafe, forceEval = true, forceBounce = true)
@@ -540,6 +539,10 @@ class TabWebViewPool(
                     function applyViewport(content, forceBounce) {
                         try {
                             if (window.__META_VP_LOCKING__) return;
+                            var now = Date.now();
+                            if (!forceBounce && window.__META_BOUNCING_UNTIL__ && now < window.__META_BOUNCING_UNTIL__) {
+                                return;
+                            }
                             window.__META_VP_LOCKING__ = true;
                             var target = getTargetViewport(content);
                             var metas = document.querySelectorAll('meta[name="viewport" i]');
@@ -556,23 +559,20 @@ class TabWebViewPool(
                                 }
                             }
                             if (meta) {
-                                var desiredScale = parseDesiredScale(target);
-                                var scaleDrifted = false;
-                                try {
-                                    if (window.visualViewport && typeof window.visualViewport.scale === 'number') {
-                                        scaleDrifted = Math.abs(window.visualViewport.scale - desiredScale) > 0.04;
-                                    }
-                                } catch (e) {}
-                                if (forceBounce || scaleDrifted) {
+                                var canBounce = forceBounce && (now - (window.__META_LAST_BOUNCE__ || 0) > 600);
+                                if (canBounce) {
+                                    window.__META_LAST_BOUNCE__ = now;
+                                    window.__META_BOUNCING_UNTIL__ = now + 45;
                                     meta.setAttribute('content', 'width=412, initial-scale=0.1, minimum-scale=0.1, maximum-scale=0.1, user-scalable=no');
-                                    var applyFinal = function() {
-                                        try { meta.setAttribute('content', target); } catch (e) {}
-                                    };
-                                    if (typeof requestAnimationFrame === 'function') {
-                                        requestAnimationFrame(applyFinal);
-                                    } else {
-                                        setTimeout(applyFinal, 16);
-                                    }
+                                    setTimeout(function() {
+                                        try {
+                                            window.__META_BOUNCING_UNTIL__ = 0;
+                                            window.__META_VP_LOCKING__ = true;
+                                            meta.setAttribute('content', target);
+                                        } catch (e) {} finally {
+                                            window.__META_VP_LOCKING__ = false;
+                                        }
+                                    }, 32);
                                 } else if (meta.getAttribute('content') !== target) {
                                     meta.setAttribute('content', target);
                                 }
@@ -581,6 +581,20 @@ class TabWebViewPool(
                         } catch (e) {} finally {
                             window.__META_VP_LOCKING__ = false;
                         }
+                    }
+
+                    function checkScaleDrift() {
+                        try {
+                            var target = getTargetViewport(null);
+                            var desiredScale = parseDesiredScale(target);
+                            if (window.visualViewport && typeof window.visualViewport.scale === 'number') {
+                                if (Math.abs(window.visualViewport.scale - desiredScale) > 0.05) {
+                                    applyViewport(target, true);
+                                    return;
+                                }
+                            }
+                            applyViewport(target, false);
+                        } catch (e) {}
                     }
 
                     window.__metaApplyViewport = applyViewport;
@@ -601,18 +615,18 @@ class TabWebViewPool(
                         window.__META_VP_EVENTS_BOUND__ = true;
                         var reassert = function() {
                             applyViewport(null, false);
-                            setTimeout(function() { applyViewport(null, false); }, 60);
+                            setTimeout(checkScaleDrift, 80);
                         };
                         document.addEventListener('DOMContentLoaded', reassert, true);
                         window.addEventListener('load', reassert, true);
                         window.addEventListener('pageshow', reassert, true);
                         window.addEventListener('popstate', reassert, true);
                         document.addEventListener('focusin', function() {
-                            setTimeout(function() { applyViewport(null, false); }, 40);
+                            setTimeout(checkScaleDrift, 60);
                         }, true);
                         if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
                             window.visualViewport.addEventListener('resize', function() {
-                                applyViewport(null, false);
+                                setTimeout(checkScaleDrift, 30);
                             });
                         }
                         if (window.history) {
@@ -621,7 +635,7 @@ class TabWebViewPool(
                                 if (typeof orig === 'function' && !orig.__metaVpWrapped) {
                                     var wrapped = function() {
                                         var res = orig.apply(this, arguments);
-                                        setTimeout(reassert, 20);
+                                        setTimeout(reassert, 40);
                                         return res;
                                     };
                                     wrapped.__metaVpWrapped = true;
