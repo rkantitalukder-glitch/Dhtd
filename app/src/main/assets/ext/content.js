@@ -1279,6 +1279,11 @@
       } else if (textHasAny(bodyLower, ["login and security", "two-factor authentication"])) {
         screenId = "TWO_FACTOR_SETTINGS_MENU";
       }
+    } else if (
+      textHasAny(bodyLower, ["login and security"]) &&
+      textHasAny(bodyLower, ["two-factor authentication"])
+    ) {
+      screenId = "TWO_FACTOR_SETTINGS_MENU";
     }
 
     return {
@@ -2278,6 +2283,9 @@
     var phoneRetryCount = 0;
     var currentPhone = task.phone;
     var alreadyOnSince = 0;
+    var twoFaMenuClickAttempts = 0;
+    var lastTwoFaMenuClickAt = 0;
+    var lastProgressAt = Date.now();
     var netState = {};
 
     while (!signal.aborted) {
@@ -2294,10 +2302,10 @@
             (phoneSubmitted && isActualOtpCodeScreen(quickStartLower)) ||
             (
               netState.loadingSince &&
-              Date.now() - netState.loadingSince > 1200 &&
+              Date.now() - netState.loadingSince > 900 &&
               (
                 findPhoneInput(quickStartRoot) ||
-                findClickableByTexts(["Get started", "SMS or WhatsApp", "Text message (SMS)"], quickStartRoot, { ignoreNavNoise: true })
+                findClickableByTexts(["Get started", "SMS or WhatsApp", "Text message (SMS)", "Two-factor authentication"], quickStartRoot, { ignoreNavNoise: true })
               )
             )
           )
@@ -2392,6 +2400,7 @@
       }
 
       if (isCountryPickerScreenOpen(activeRoot) && !currentPhoneInput) {
+        lastProgressAt = Date.now();
         logger.action("Selecting country " + session.country + " in country picker");
         await pickCountryOptionAndSave(session.country, activeRoot, signal);
         await sleep(180);
@@ -2399,6 +2408,7 @@
       }
 
       if (currentPhoneInput) {
+        lastProgressAt = Date.now();
         if (!isCountryCorrectOnPhoneScreen(activeRoot, session.country)) {
           logger.action("Opening country picker to switch to " + session.country);
           await selectCountryInUI(session.country, activeRoot, signal);
@@ -2446,6 +2456,7 @@
 
       var smsOption = findClickableByTexts(["SMS or WhatsApp", "Text message (SMS)", "Text message", "SMS", "WhatsApp"], activeRoot, { ignoreNavNoise: true });
       if (smsOption) {
+        lastProgressAt = Date.now();
         var nestedRadio = smsOption.querySelector ? smsOption.querySelector('input[type="radio"], [role="radio"]') : null;
         robustClick(smsOption);
         logger.action("Selected SMS or WhatsApp option");
@@ -2471,6 +2482,7 @@
 
       var getStartedBtn = findClickableByTexts(["Get started"], activeRoot) || findClickableByTexts(["Get started"], document);
       if (getStartedBtn) {
+        lastProgressAt = Date.now();
         await clickAndVerifyTransition(getStartedBtn, "Get started", session, logger, { signal: signal });
         await sleep(220);
         continue;
@@ -2490,6 +2502,7 @@
           }
         }
         if (profileBtn) {
+          lastProgressAt = Date.now();
           await clickAndVerifyTransition(profileBtn, "Account profile", session, logger, { signal: signal });
           if (profileBtn.isConnected && isVisible(profileBtn)) {
             var contProfile = findClickableByTexts(["Next", "Continue"], activeRoot) ||
@@ -2501,6 +2514,45 @@
           await sleep(220);
           continue;
         }
+      }
+
+      // Handle Accounts Center "Login and security" menu -> click "Two-factor authentication"
+      if (
+        !sc.hasDialog &&
+        !currentPhoneInput &&
+        !otpPromptShown &&
+        textHasAny(sc.bodyLower, ["login and security", "login & recovery", "two-factor authentication"])
+      ) {
+        var twoFaMenuBtn = findClickableByTexts(["Two-factor authentication"], document, {
+          excludeTexts: ["turn on", "turn off", "is on", "is set up", "learn more"],
+          ignoreNavNoise: true
+        });
+        if (twoFaMenuBtn && Date.now() - lastTwoFaMenuClickAt > 2000 && twoFaMenuClickAttempts < 8) {
+          twoFaMenuClickAttempts += 1;
+          lastTwoFaMenuClickAt = Date.now();
+          lastProgressAt = Date.now();
+          logger.action("Opening Two-factor authentication from Login and security menu (#" + twoFaMenuClickAttempts + ")");
+          await clickAndVerifyTransition(twoFaMenuBtn, "Two-factor authentication", session, logger, {
+            strategy: (twoFaMenuClickAttempts - 1) % 3,
+            signal: signal,
+            timeoutMs: 1400
+          });
+          await sleep(260);
+          continue;
+        }
+      }
+
+      if (Date.now() - lastProgressAt > 30000 && !netState.loadingSince && !detectNetworkIssue(document).hasIssue) {
+        lastProgressAt = Date.now();
+        logger.retry("2FA start screen stalled >30s -> reloading current 2FA URL");
+        await sendMsg({
+          type: "REQUEST_TAB_RELOAD",
+          runId: session.runId,
+          phaseSeq: task.phaseSeq,
+          reason: "2FA start screen stalled -> refreshing"
+        });
+        await sleep(1200);
+        continue;
       }
     }
   }
@@ -2862,7 +2914,7 @@
                 findVisibleInputs("input", quick2faRoot).length > 0 ||
                 Boolean(extractTotpSecretFromPage(quick2faRoot)) ||
                 findClickableByTexts(
-                  ["Authentication app", "Authenticator app", "Enter code", "Done", "Get started"],
+                  ["Authentication app", "Authenticator app", "Enter code", "Done", "Get started", "Two-factor authentication"],
                   quick2faRoot,
                   { excludeTexts: ["download an authentication", "in the authentication app", "generate a 6-digit", "copyright"], ignoreNavNoise: true }
                 )
@@ -3279,6 +3331,31 @@
             }
           }
           await sleep(220);
+          continue;
+        }
+      }
+
+      // Handle Accounts Center "Login and security" menu during 2FA App setup
+      if (
+        !sc.hasDialog &&
+        visibleInputs.length === 0 &&
+        !onSetupQrScreen &&
+        !totpSubmitted &&
+        textHasAny(sc.bodyLower, ["login and security", "login & recovery", "two-factor authentication"])
+      ) {
+        var twoFaAppMenuBtn = findClickableByTexts(["Two-factor authentication"], document, {
+          excludeTexts: ["turn on", "turn off", "is on", "is set up", "learn more"],
+          ignoreNavNoise: true
+        });
+        if (twoFaAppMenuBtn && Date.now() - (window.__META_LAST_2FA_MENU_TAP__ || 0) > 2000) {
+          window.__META_LAST_2FA_MENU_TAP__ = Date.now();
+          logger.action("Opening Two-factor authentication from Login and security menu (2FA App)");
+          await clickAndVerifyTransition(twoFaAppMenuBtn, "Two-factor authentication", session, logger, {
+            strategy: 0,
+            signal: signal,
+            timeoutMs: 1400
+          });
+          await sleep(260);
           continue;
         }
       }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.HourglassTop
@@ -256,8 +257,19 @@ private fun TabMiniBrowserCard(
                     }
                 }
 
+                val isAllAccountSuccess = tab.cooldownSecondsRemaining == 0 &&
+                    tab.status == TabRunStatus.SUCCESS &&
+                    tab.currentStep == "completed" &&
+                    tab.completedCount > 0
+
                 if (tab.cooldownSecondsRemaining > 0) {
                     TabCooldownOverlay(
+                        tab = tab,
+                        isCompact = isCompact,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (isAllAccountSuccess) {
+                    TabAllSuccessOverlay(
                         tab = tab,
                         isCompact = isCompact,
                         modifier = Modifier.fillMaxSize()
@@ -266,21 +278,28 @@ private fun TabMiniBrowserCard(
             }
 
             // Ultra-slim Live Status / Log Strip (tap to inspect full logs)
+            val isAllSuccessFooter = tab.cooldownSecondsRemaining == 0 &&
+                tab.status == TabRunStatus.SUCCESS &&
+                tab.currentStep == "completed" &&
+                tab.completedCount > 0
             val lastLog = tab.logs.lastOrNull()
             val stepLabel = if (tab.detectedScreen.isNotEmpty() && tab.detectedScreen != "UNKNOWN") {
                 tab.detectedScreen
             } else {
                 tab.currentStep
             }
-            val footerText = if (tab.cooldownSecondsRemaining > 0) {
-                "Cooldown ${tab.cooldownSecondsRemaining}s -> ${tab.cooldownNextEmail.ifEmpty { "new email" }}"
-            } else {
-                lastLog?.let { "[${it.time}] ${it.text}" } ?: stepLabel
+            val footerText = when {
+                tab.cooldownSecondsRemaining > 0 ->
+                    "Cooldown ${tab.cooldownSecondsRemaining}s -> ${tab.cooldownNextEmail.ifEmpty { "new email" }}"
+                isAllSuccessFooter ->
+                    "ALL ACCOUNT SUCCESS (${tab.completedCount} done)"
+                else ->
+                    lastLog?.let { "[${it.time}] ${it.text}" } ?: stepLabel
             }
-            val logColor = if (tab.cooldownSecondsRemaining > 0) {
-                StatusWarning
-            } else {
-                when (lastLog?.level) {
+            val logColor = when {
+                tab.cooldownSecondsRemaining > 0 -> StatusWarning
+                isAllSuccessFooter -> StatusSuccess
+                else -> when (lastLog?.level) {
                     "success" -> StatusSuccess
                     "warn" -> StatusWarning
                     "error" -> StatusFailed
@@ -304,6 +323,84 @@ private fun TabMiniBrowserCard(
                     color = logColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun TabAllSuccessOverlay(
+    tab: TabUiState,
+    isCompact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val total = tab.queueTotal.coerceAtLeast(tab.completedCount)
+    Box(
+        modifier = modifier
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xF5071A14),
+                        Color(0xF5050F0C)
+                    )
+                )
+            )
+            .border(
+                width = if (isCompact) 1.dp else 1.5.dp,
+                brush = Brush.linearGradient(listOf(StatusSuccess.copy(alpha = 0.9f), NeonCyan.copy(alpha = 0.75f))),
+                shape = RoundedCornerShape(if (isCompact) 6.dp else 12.dp)
+            )
+            .padding(horizontal = if (isCompact) 6.dp else 20.dp, vertical = if (isCompact) 8.dp else 18.dp)
+            .testTag("tab_all_success_overlay_${tab.tabIndex}"),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = "All Account Success",
+                tint = StatusSuccess,
+                modifier = Modifier.size(if (isCompact) 28.dp else 64.dp)
+            )
+            Text(
+                text = "ALL ACCOUNT\nSUCCESS",
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = if (isCompact) 11.sp else 26.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    lineHeight = if (isCompact) 13.5.sp else 30.sp,
+                    letterSpacing = if (isCompact) 0.4.sp else 1.sp
+                ),
+                color = StatusSuccess,
+                textAlign = TextAlign.Center
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(StatusSuccess.copy(alpha = 0.16f))
+                    .border(0.8.dp, StatusSuccess.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = if (isCompact) 7.dp else 14.dp, vertical = if (isCompact) 2.dp else 5.dp)
+            ) {
+                Text(
+                    text = "${tab.completedCount}/$total Done",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = if (isCompact) 8.5.sp else 13.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = SoftWhite,
+                    maxLines = 1
+                )
+            }
+            if (!isCompact) {
+                Text(
+                    text = "Tap Wipe or Start to run a new batch on ${tab.label}",
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    color = MutedSlate,
+                    textAlign = TextAlign.Center
                 )
             }
         }

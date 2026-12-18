@@ -197,8 +197,19 @@ fun FullscreenTabOverlay(
                         modifier = Modifier.fillMaxSize()
                     )
 
+                    val isAllAccountSuccess = tab.cooldownSecondsRemaining == 0 &&
+                        tab.status == TabRunStatus.SUCCESS &&
+                        tab.currentStep == "completed" &&
+                        tab.completedCount > 0
+
                     if (tab.cooldownSecondsRemaining > 0) {
                         TabCooldownOverlay(
+                            tab = tab,
+                            isCompact = false,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else if (isAllAccountSuccess) {
+                        TabAllSuccessOverlay(
                             tab = tab,
                             isCompact = false,
                             modifier = Modifier.fillMaxSize()
@@ -207,6 +218,10 @@ fun FullscreenTabOverlay(
                 }
 
                 // Live Bottom Log Bar
+                val isAllSuccessFooter = tab.cooldownSecondsRemaining == 0 &&
+                    tab.status == TabRunStatus.SUCCESS &&
+                    tab.currentStep == "completed" &&
+                    tab.completedCount > 0
                 val lastLog = tab.logs.lastOrNull()
                 Row(
                     modifier = Modifier
@@ -217,13 +232,20 @@ fun FullscreenTabOverlay(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = if (tab.cooldownSecondsRemaining > 0) {
-                            "[COOLDOWN] Waiting ${tab.cooldownSecondsRemaining}s before retrying with ${tab.cooldownNextEmail.ifEmpty { "new email" }}"
-                        } else {
-                            lastLog?.let { "[${it.time}] ${it.text}" } ?: "Ready (${tab.detectedScreen.ifEmpty { tab.currentStep }})"
+                        text = when {
+                            tab.cooldownSecondsRemaining > 0 ->
+                                "[COOLDOWN] Waiting ${tab.cooldownSecondsRemaining}s before retrying with ${tab.cooldownNextEmail.ifEmpty { "new email" }}"
+                            isAllSuccessFooter ->
+                                "ALL ACCOUNT SUCCESS (${tab.completedCount}/${tab.queueTotal.coerceAtLeast(tab.completedCount)} Completed)"
+                            else ->
+                                lastLog?.let { "[${it.time}] ${it.text}" } ?: "Ready (${tab.detectedScreen.ifEmpty { tab.currentStep }})"
                         },
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = if (tab.cooldownSecondsRemaining > 0) StatusWarning else SoftWhite.copy(alpha = 0.88f),
+                        color = when {
+                            tab.cooldownSecondsRemaining > 0 -> StatusWarning
+                            isAllSuccessFooter -> StatusSuccess
+                            else -> SoftWhite.copy(alpha = 0.88f)
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)

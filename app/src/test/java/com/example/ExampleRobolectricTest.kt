@@ -125,5 +125,7 @@ class ExampleRobolectricTest {
     val contentJs = ExtensionAssetProvider(context).readAsset("content.js")
     assertTrue(contentJs.contains("MUSE_CONFIRM_AGE"))
     assertTrue(contentJs.contains("choose a secure way to confirm your age"))
+    assertTrue(contentJs.contains("Opening Two-factor authentication from Login and security menu"))
+    assertTrue(contentJs.contains("2FA start screen stalled >30s"))
   }
 }
