@@ -11,6 +11,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.JsResult
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -21,6 +22,7 @@ import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
+import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
@@ -46,6 +48,7 @@ class TabWebViewPool(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val webViews = ConcurrentHashMap<Int, WebView>()
     private val contextWrappers = ConcurrentHashMap<Int, MutableContextWrapper>()
+    private val tabContainers = ConcurrentHashMap<Int, WeakReference<ViewGroup>>()
     private val tabUrls = ConcurrentHashMap<Int, String>()
     private val tabStatuses = ConcurrentHashMap<Int, String>()
     private val frameProxies = ConcurrentHashMap<Int, MutableMap<String, JavaScriptReplyProxy>>()
@@ -84,6 +87,7 @@ class TabWebViewPool(
         )
         isolationManager.bindIsolatedProfile(tabIndex, wv)
 
+        wv.setBackgroundColor(0xFF07090F.toInt())
         wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         wv.isHorizontalScrollBarEnabled = false
         wv.isVerticalScrollBarEnabled = true
@@ -168,6 +172,7 @@ class TabWebViewPool(
                 tabUrls[tabIndex] = safeUrl
                 tabStatuses[tabIndex] = "loading"
                 frameProxies[tabIndex]?.clear()
+                clearCallbackProxiesForTab(tabIndex)
                 onPageStateChanged(tabIndex, safeUrl, "loading")
             }
 
@@ -225,6 +230,14 @@ class TabWebViewPool(
                     onBrowserError(tabIndex, failUrl)
                 }
             }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                handleRenderProcessGone(tabIndex, view)
+                return true
+            }
         }
 
         wv.webChromeClient = object : WebChromeClient() {
@@ -245,14 +258,28 @@ class TabWebViewPool(
                 resultMsg: Message?
             ): Boolean {
                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                val tempWebView = WebView(context)
+                val tempWebView = WebView(wv.context)
                 tempWebView.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
                         val targetUrl = req?.url?.toString()
                         if (!targetUrl.isNullOrBlank()) {
-                            wv.loadUrl(targetUrl)
+                            try {
+                                wv.loadUrl(targetUrl)
+                            } catch (_: Throwable) {
+                            }
                         }
-                        tempWebView.destroy()
+                        try {
+                            tempWebView.destroy()
+                        } catch (_: Throwable) {
+                        }
+                        return true
+                    }
+
+                    override fun onRenderProcessGone(v: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                        try {
+                            tempWebView.destroy()
+                        } catch (_: Throwable) {
+                        }
                         return true
                     }
                 }
@@ -290,6 +317,7 @@ class TabWebViewPool(
     }
 
     fun attachToContainer(tabIndex: Int, container: ViewGroup) {
+        tabContainers[tabIndex] = WeakReference(container)
         val wv = getOrCreateWebView(tabIndex)
         contextWrappers[tabIndex]?.let { wrapper ->
             if (wrapper.baseContext !== container.context) {
@@ -420,8 +448,64 @@ class TabWebViewPool(
         tabUrls[tabIndex] = "about:blank"
         tabStatuses[tabIndex] = "complete"
         frameProxies[tabIndex]?.clear()
+        clearCallbackProxiesForTab(tabIndex)
         val wv = webViews[tabIndex]
         isolationManager.wipeTabSession(tabIndex, wv, onComplete)
+    }
+
+    private fun clearCallbackProxiesForTab(tabIndex: Int) {
+        val prefix = "$tabIndex:"
+        replyProxyByCallback.keys.removeIf { it.startsWith(prefix) }
+    }
+
+    private fun handleRenderProcessGone(tabIndex: Int, deadView: WebView?) {
+        mainHandler.post {
+            val existing = webViews[tabIndex]
+            if (deadView != null && existing !== deadView) {
+                try {
+                    (deadView.parent as? ViewGroup)?.removeView(deadView)
+                    deadView.destroy()
+                } catch (_: Throwable) {
+                }
+                return@post
+            }
+
+            val lastUrl = tabUrls[tabIndex].orEmpty()
+            frameProxies[tabIndex]?.clear()
+            clearCallbackProxiesForTab(tabIndex)
+            lastViewportSpecs.remove(tabIndex)
+            lastScaleBounceMs.remove(tabIndex)
+            webViews.remove(tabIndex)
+
+            val container = (deadView?.parent as? ViewGroup) ?: tabContainers[tabIndex]?.get()
+            if (deadView != null) {
+                try {
+                    (deadView.parent as? ViewGroup)?.removeView(deadView)
+                    deadView.stopLoading()
+                    deadView.destroy()
+                } catch (_: Throwable) {
+                }
+            }
+
+            try {
+                val fresh = getOrCreateWebView(tabIndex)
+                if (container != null) {
+                    attachToContainer(tabIndex, container)
+                }
+                fresh.onResume()
+                if (lastUrl.isNotBlank() && lastUrl != "about:blank") {
+                    tabStatuses[tabIndex] = "loading"
+                    fresh.loadUrl(lastUrl)
+                    onPageStateChanged(tabIndex, lastUrl, "loading")
+                } else {
+                    tabStatuses[tabIndex] = "complete"
+                    onPageStateChanged(tabIndex, "about:blank", "complete")
+                }
+            } catch (_: Throwable) {
+                tabStatuses[tabIndex] = "complete"
+                onBrowserError(tabIndex, lastUrl)
+            }
+        }
     }
 
     fun destroyAll() {
@@ -438,6 +522,9 @@ class TabWebViewPool(
             }
             webViews.clear()
             contextWrappers.clear()
+            tabContainers.clear()
+            frameProxies.clear()
+            replyProxyByCallback.clear()
         }
     }
 

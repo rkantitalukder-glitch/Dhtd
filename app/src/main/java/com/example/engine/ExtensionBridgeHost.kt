@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -75,6 +76,27 @@ class ExtensionBridgeHost(
                             hostLoaded = true
                             evaluate("window.initTabWorkers && window.initTabWorkers($targetTabCount);")
                         }
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: RenderProcessGoneDetail?
+                    ): Boolean {
+                        mainHandler.post {
+                            hostLoaded = false
+                            readyTabs.clear()
+                            val dead = hostWebView
+                            hostWebView = null
+                            if (dead != null) {
+                                try {
+                                    (dead.parent as? android.view.ViewGroup)?.removeView(dead)
+                                    dead.destroy()
+                                } catch (_: Throwable) {
+                                }
+                            }
+                            initialize(targetTabCount)
+                        }
+                        return true
                     }
                 }
                 addJavascriptInterface(BgJsBridge(), "AndroidBgBridge")
