@@ -17,6 +17,8 @@ import com.example.model.TabUiState
 import com.example.model.VaultRecord
 import com.example.util.XlsxSaver
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,6 +42,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val tabAutoRetryEligible = ConcurrentHashMap<Int, Boolean>()
     private val tabRecovering = ConcurrentHashMap<Int, Boolean>()
     private val lastRecoveryMs = ConcurrentHashMap<Int, Long>()
+    private val cooldownJobs = ConcurrentHashMap<Int, Job>()
+    private val lastHandledBlockLogKey = ConcurrentHashMap<Int, String>()
 
     private val _uiState = MutableStateFlow(loadInitialUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -251,18 +255,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopTab(tabIndex: Int) {
+        cooldownJobs.remove(tabIndex)?.cancel()
         tabAutoRetryEligible[tabIndex] = false
         tabRecovering[tabIndex] = false
         val msg = JSONObject().apply { put("type", "STOP_RUN") }.toString()
         bridgeHost.dispatchControl(tabIndex, msg)
         updateTab(tabIndex) {
-            it.copy(status = TabRunStatus.STOPPED, currentStep = "stopped")
+            it.copy(
+                status = TabRunStatus.STOPPED,
+                currentStep = "stopped",
+                cooldownSecondsRemaining = 0,
+                cooldownReason = "",
+                cooldownNextEmail = ""
+            )
         }
     }
 
     fun stopAllTabs() {
         _uiState.value.tabs.forEach { tab ->
-            if (tab.status == TabRunStatus.RUNNING) {
+            if (tab.status == TabRunStatus.RUNNING || tab.cooldownSecondsRemaining > 0) {
                 stopTab(tab.tabIndex)
             }
         }
@@ -275,6 +286,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun wipeTab(tabIndex: Int) {
+        cooldownJobs.remove(tabIndex)?.cancel()
         val tab = _uiState.value.tabs.getOrNull(tabIndex)
         if (tab?.status == TabRunStatus.RUNNING) {
             stopTab(tabIndex)
@@ -285,7 +297,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         tabQueues.remove(tabIndex)
         tabLastIndex.remove(tabIndex)
         tabLastActiveEmail.remove(tabIndex)
-        updateTab(tabIndex) { it.copy(isWiping = true, currentStep = "wiping_session") }
+        lastHandledBlockLogKey.remove(tabIndex)
+        updateTab(tabIndex) {
+            it.copy(
+                isWiping = true,
+                currentStep = "wiping_session",
+                cooldownSecondsRemaining = 0,
+                cooldownReason = "",
+                cooldownNextEmail = ""
+            )
+        }
         bridgeHost.clearTabStorage(tabIndex)
         webViewPool.wipeTab(tabIndex) {
             updateTab(tabIndex) {
@@ -299,6 +320,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     queueTotal = 0,
                     isLoadingPage = false,
                     isWiping = false,
+                    cooldownSecondsRemaining = 0,
+                    cooldownReason = "",
+                    cooldownNextEmail = "",
                     logs = listOf(
                         LogEntry(
                             time = currentHms(),
@@ -359,6 +383,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startTabWithBulk(tabIndex: Int, bulkText: String, password: String, countryCode: String) {
+        cooldownJobs.remove(tabIndex)?.cancel()
         val parsedQueue = extractEmailLines(bulkText)
         tabQueues[tabIndex] = parsedQueue
         tabLastCreds[tabIndex] = password to countryCode
@@ -374,7 +399,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             put("bulkText", bulkText)
         }.toString()
         updateTab(tabIndex) {
-            it.copy(status = TabRunStatus.RUNNING, currentStep = "starting...")
+            it.copy(
+                status = TabRunStatus.RUNNING,
+                currentStep = "starting...",
+                cooldownSecondsRemaining = 0,
+                cooldownReason = "",
+                cooldownNextEmail = ""
+            )
         }
         bridgeHost.dispatchControl(tabIndex, payload) { replyJson ->
             try {
@@ -391,6 +422,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleTabStateUpdated(tabIndex: Int, stateJson: String) {
+        if (tabRecovering[tabIndex] == true || cooldownJobs[tabIndex]?.isActive == true) {
+            return
+        }
         try {
             val obj = JSONObject(stateJson)
             val isRunning = obj.optBoolean("isRunning", false)
@@ -421,9 +455,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             tabLastIndex[tabIndex] = currentIndex
             if (activeEmail.isNotBlank()) {
                 tabLastActiveEmail[tabIndex] = activeEmail
-            }
-            if (!isRunning && currentStep == "completed") {
-                tabAutoRetryEligible[tabIndex] = false
             }
 
             val tabVaultArr = obj.optJSONArray("vault")
@@ -456,20 +487,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            val latestLogText = logs.lastOrNull()?.text.orEmpty()
-            if (isRunning && tabRecovering[tabIndex] != true && (
-                    latestLogText.contains("Temporary page error with retry option", ignoreCase = true) ||
-                        latestLogText.contains("Meta blocked or rejected recovery", ignoreCase = true)
-                    )
-            ) {
-                handleTabBlockedPopup(tabIndex, "Temporary page error / block")
+            val recentBlockLog = logs.takeLast(4).lastOrNull { entry ->
+                entry.text.contains("Temporary page error with retry option", ignoreCase = true) ||
+                    entry.text.contains("Meta blocked or rejected recovery", ignoreCase = true) ||
+                    entry.text.contains("Meta reported account not found or blocked", ignoreCase = true)
+            }
+            val blockLogKey = recentBlockLog?.let { "${it.time}|${it.text}" }
+            if (recentBlockLog != null && blockLogKey != lastHandledBlockLogKey[tabIndex]) {
+                lastHandledBlockLogKey[tabIndex] = blockLogKey!!
+                val blockedEmail = EMAIL_EXTRACT_REGEX.find(recentBlockLog.text)?.value
+                val blockReason = if (recentBlockLog.text.contains("Temporary page error", ignoreCase = true)) {
+                    "Temporary Error"
+                } else {
+                    "Try Again Later"
+                }
+                handleTabBlockedPopup(tabIndex, blockReason, blockedEmail)
+            } else if (!isRunning && currentStep == "completed") {
+                tabAutoRetryEligible[tabIndex] = false
             }
         } catch (_: Throwable) {
         }
     }
 
-    private fun handleTabBlockedPopup(tabIndex: Int, reason: String) {
-        if (tabRecovering[tabIndex] == true) return
+    private fun handleTabBlockedPopup(
+        tabIndex: Int,
+        reason: String,
+        blockedEmailOverride: String? = null
+    ) {
+        if (tabRecovering[tabIndex] == true || cooldownJobs[tabIndex]?.isActive == true) return
         val tabState = _uiState.value.tabs.getOrNull(tabIndex) ?: return
         val eligible = tabState.status == TabRunStatus.RUNNING || tabAutoRetryEligible[tabIndex] == true
         if (!eligible) return
@@ -482,11 +527,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         lastRecoveryMs[tabIndex] = now
 
         val queue = tabQueues[tabIndex].orEmpty()
-        val activeEmailLower = tabLastActiveEmail[tabIndex].orEmpty().trim().lowercase()
+        val targetEmailLower = (blockedEmailOverride ?: tabLastActiveEmail[tabIndex].orEmpty())
+            .trim()
+            .lowercase()
         val curIdx = tabLastIndex[tabIndex] ?: 0
-        val matchedIdx = if (activeEmailLower.isNotEmpty()) {
+        val matchedIdx = if (targetEmailLower.isNotEmpty()) {
             queue.indexOfFirst { line ->
-                EMAIL_EXTRACT_REGEX.find(line)?.value?.lowercase() == activeEmailLower
+                EMAIL_EXTRACT_REGEX.find(line)?.value?.lowercase() == targetEmailLower
             }
         } else {
             -1
@@ -498,9 +545,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             emptyList()
         }
         val creds = tabLastCreds[tabIndex]
+        val nextEmailPreview = remainingEmails.firstOrNull().orEmpty()
 
-        updateTab(tabIndex) { it.copy(isWiping = true, currentStep = "clearing_cookies") }
-        appendTabLog(tabIndex, "[AUTO-RETRY] $reason on T${tabIndex + 1} -> clearing cookies & switching email", "warn")
+        updateTab(tabIndex) {
+            it.copy(
+                status = TabRunStatus.RUNNING,
+                isWiping = true,
+                currentStep = "clearing_cookies",
+                cooldownSecondsRemaining = if (remainingEmails.isNotEmpty()) BLOCK_COOLDOWN_SECONDS else 0,
+                cooldownReason = if (remainingEmails.isNotEmpty()) reason else "",
+                cooldownNextEmail = nextEmailPreview
+            )
+        }
+        appendTabLog(
+            tabIndex,
+            "[COOLDOWN] $reason on T${tabIndex + 1} -> clearing cookies & waiting ${BLOCK_COOLDOWN_SECONDS}s",
+            "warn"
+        )
 
         val stopMsg = JSONObject().apply { put("type", "STOP_RUN") }.toString()
         bridgeHost.dispatchControl(tabIndex, stopMsg) {
@@ -508,11 +569,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             tabHasRunAccount.remove(tabIndex)
             webViewPool.wipeTab(tabIndex) {
                 tabRecovering[tabIndex] = false
-                updateTab(tabIndex) { it.copy(isWiping = false) }
                 if (remainingEmails.isNotEmpty() && creds != null) {
                     val nextEmail = remainingEmails.first()
-                    appendTabLog(tabIndex, "[AUTO-RETRY] Cookies cleared on T${tabIndex + 1} -> retrying with $nextEmail", "info")
-                    startTabWithBulk(tabIndex, remainingEmails.joinToString("\n"), creds.first, creds.second)
+                    cooldownJobs.remove(tabIndex)?.cancel()
+                    cooldownJobs[tabIndex] = viewModelScope.launch {
+                        for (sec in BLOCK_COOLDOWN_SECONDS downTo 1) {
+                            updateTab(tabIndex) {
+                                it.copy(
+                                    status = TabRunStatus.RUNNING,
+                                    isWiping = false,
+                                    currentStep = "cooldown_${sec}s",
+                                    cooldownSecondsRemaining = sec,
+                                    cooldownReason = reason,
+                                    cooldownNextEmail = nextEmail
+                                )
+                            }
+                            delay(1000L)
+                        }
+                        cooldownJobs.remove(tabIndex)
+                        updateTab(tabIndex) {
+                            it.copy(
+                                cooldownSecondsRemaining = 0,
+                                cooldownReason = "",
+                                cooldownNextEmail = ""
+                            )
+                        }
+                        appendTabLog(
+                            tabIndex,
+                            "[COOLDOWN] 30s complete on T${tabIndex + 1} -> retrying with $nextEmail",
+                            "info"
+                        )
+                        startTabWithBulk(tabIndex, remainingEmails.joinToString("\n"), creds.first, creds.second)
+                    }
                 } else {
                     tabAutoRetryEligible[tabIndex] = false
                     tabQueues.remove(tabIndex)
@@ -522,10 +610,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             currentStep = "stopped",
                             activeEmail = "",
                             currentUrl = "about:blank",
-                            isLoadingPage = false
+                            isLoadingPage = false,
+                            isWiping = false,
+                            cooldownSecondsRemaining = 0,
+                            cooldownReason = "",
+                            cooldownNextEmail = ""
                         )
                     }
-                    appendTabLog(tabIndex, "[AUTO-RETRY] Cookies cleared on T${tabIndex + 1} (no remaining emails).", "warn")
+                    appendTabLog(tabIndex, "[COOLDOWN] Cookies cleared on T${tabIndex + 1} (no remaining emails).", "warn")
                 }
             }
         }
@@ -622,6 +714,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        internal const val BLOCK_COOLDOWN_SECONDS = 30
         private val EMAIL_EXTRACT_REGEX =
             Regex("[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}", RegexOption.IGNORE_CASE)
 
@@ -708,6 +801,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        cooldownJobs.values.forEach { it.cancel() }
+        cooldownJobs.clear()
         webViewPool.destroyAll()
         bridgeHost.destroy()
     }

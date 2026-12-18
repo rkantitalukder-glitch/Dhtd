@@ -112,5 +112,13 @@ class ExampleRobolectricTest {
     assertFalse(MainViewModel.isEmailDeletionCompleted(pendingEmail))
     assertFalse(MainViewModel.isEmailDeletionCompleted(failedAttempt))
     assertFalse(MainViewModel.isEmailDeletionCompleted(completedButFailedEmail))
+    assertEquals(30, MainViewModel.BLOCK_COOLDOWN_SECONDS)
+    val cooldownTab = com.example.model.TabUiState(
+      tabIndex = 2,
+      cooldownSecondsRemaining = 30,
+      cooldownReason = "Try Again Later",
+      cooldownNextEmail = "next@mailto.plus"
+    )
+    assertEquals(30, cooldownTab.cooldownSecondsRemaining)
   }
 }

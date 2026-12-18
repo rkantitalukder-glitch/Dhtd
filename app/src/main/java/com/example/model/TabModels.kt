@@ -68,6 +68,9 @@ data class TabUiState(
     val queueIndex: Int = 0,
     val isLoadingPage: Boolean = false,
     val isWiping: Boolean = false,
+    val cooldownSecondsRemaining: Int = 0,
+    val cooldownReason: String = "",
+    val cooldownNextEmail: String = "",
     val logs: List<LogEntry> = emptyList()
 )
 

@@ -138,7 +138,7 @@ fun FullscreenTabOverlay(
                             accentColor = StatusWarning,
                             compact = true
                         )
-                        if (tab.status == TabRunStatus.RUNNING) {
+                        if (tab.status == TabRunStatus.RUNNING || tab.cooldownSecondsRemaining > 0) {
                             GlassChipButton(
                                 text = "Stop",
                                 onClick = onStop,
@@ -176,23 +176,35 @@ fun FullscreenTabOverlay(
                 }
 
                 // Live WebView re-parented seamlessly
-                AndroidView(
-                    factory = { ctx ->
-                        FrameLayout(ctx).apply {
-                            layoutParams = FrameLayout.LayoutParams(
-                                FrameLayout.LayoutParams.MATCH_PARENT,
-                                FrameLayout.LayoutParams.MATCH_PARENT
-                            )
-                            webViewPool.attachToContainer(tab.tabIndex, this)
-                        }
-                    },
-                    update = { container ->
-                        webViewPool.attachToContainer(tab.tabIndex, container)
-                    },
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxSize()
-                )
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            FrameLayout(ctx).apply {
+                                layoutParams = FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT
+                                )
+                                webViewPool.attachToContainer(tab.tabIndex, this)
+                            }
+                        },
+                        update = { container ->
+                            webViewPool.attachToContainer(tab.tabIndex, container)
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    if (tab.cooldownSecondsRemaining > 0) {
+                        TabCooldownOverlay(
+                            tab = tab,
+                            isCompact = false,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
 
                 // Live Bottom Log Bar
                 val lastLog = tab.logs.lastOrNull()
@@ -205,9 +217,13 @@ fun FullscreenTabOverlay(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = lastLog?.let { "[${it.time}] ${it.text}" } ?: "Ready (${tab.detectedScreen.ifEmpty { tab.currentStep }})",
+                        text = if (tab.cooldownSecondsRemaining > 0) {
+                            "[COOLDOWN] Waiting ${tab.cooldownSecondsRemaining}s before retrying with ${tab.cooldownNextEmail.ifEmpty { "new email" }}"
+                        } else {
+                            lastLog?.let { "[${it.time}] ${it.text}" } ?: "Ready (${tab.detectedScreen.ifEmpty { tab.currentStep }})"
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = SoftWhite.copy(alpha = 0.88f),
+                        color = if (tab.cooldownSecondsRemaining > 0) StatusWarning else SoftWhite.copy(alpha = 0.88f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)

@@ -619,6 +619,8 @@ class TabWebViewPool(
                             if (!rawText) return;
                             var reason = '';
                             if (rawText.indexOf("you've tried too many times") !== -1 ||
+                                rawText.indexOf('tried too many times') !== -1 ||
+                                rawText.indexOf("you're temporarily blocked") !== -1 ||
                                 (rawText.indexOf('try again later') !== -1 && rawText.indexOf('please try again later') !== -1)) {
                                 reason = 'Try Again Later';
                             } else if (rawText.indexOf('something went wrong') !== -1 &&
@@ -650,7 +652,7 @@ class TabWebViewPool(
                     }
 
                     if (!window.__META_BLOCK_TIMER__) {
-                        window.__META_BLOCK_TIMER__ = setInterval(checkMetaBlockPopup, 1200);
+                        window.__META_BLOCK_TIMER__ = setInterval(checkMetaBlockPopup, 500);
                     }
 
                     if (!window.__META_VP_EVENTS_BOUND__) {

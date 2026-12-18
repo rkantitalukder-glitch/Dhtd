@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -38,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -253,6 +255,14 @@ private fun TabMiniBrowserCard(
                         )
                     }
                 }
+
+                if (tab.cooldownSecondsRemaining > 0) {
+                    TabCooldownOverlay(
+                        tab = tab,
+                        isCompact = isCompact,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
 
             // Ultra-slim Live Status / Log Strip (tap to inspect full logs)
@@ -262,12 +272,20 @@ private fun TabMiniBrowserCard(
             } else {
                 tab.currentStep
             }
-            val footerText = lastLog?.let { "[${it.time}] ${it.text}" } ?: stepLabel
-            val logColor = when (lastLog?.level) {
-                "success" -> StatusSuccess
-                "warn" -> StatusWarning
-                "error" -> StatusFailed
-                else -> if (tab.status == TabRunStatus.RUNNING) NeonCyan else MutedSlate
+            val footerText = if (tab.cooldownSecondsRemaining > 0) {
+                "Cooldown ${tab.cooldownSecondsRemaining}s -> ${tab.cooldownNextEmail.ifEmpty { "new email" }}"
+            } else {
+                lastLog?.let { "[${it.time}] ${it.text}" } ?: stepLabel
+            }
+            val logColor = if (tab.cooldownSecondsRemaining > 0) {
+                StatusWarning
+            } else {
+                when (lastLog?.level) {
+                    "success" -> StatusSuccess
+                    "warn" -> StatusWarning
+                    "error" -> StatusFailed
+                    else -> if (tab.status == TabRunStatus.RUNNING) NeonCyan else MutedSlate
+                }
             }
             Box(
                 modifier = Modifier
@@ -286,6 +304,110 @@ private fun TabMiniBrowserCard(
                     color = logColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun TabCooldownOverlay(
+    tab: TabUiState,
+    isCompact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val progress = (tab.cooldownSecondsRemaining / 30f).coerceIn(0f, 1f)
+    Box(
+        modifier = modifier
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xF50B101C),
+                        Color(0xF5070A12)
+                    )
+                )
+            )
+            .border(
+                width = if (isCompact) 1.dp else 1.5.dp,
+                brush = Brush.linearGradient(listOf(StatusWarning.copy(alpha = 0.85f), NeonCyan.copy(alpha = 0.8f))),
+                shape = RoundedCornerShape(if (isCompact) 6.dp else 12.dp)
+            )
+            .padding(horizontal = if (isCompact) 6.dp else 20.dp, vertical = if (isCompact) 6.dp else 16.dp)
+            .testTag("tab_cooldown_overlay_${tab.tabIndex}"),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(if (isCompact) 4.dp else 10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (isCompact) 3.dp else 6.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(StatusWarning.copy(alpha = 0.16f))
+                    .border(0.8.dp, StatusWarning.copy(alpha = 0.6f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = if (isCompact) 6.dp else 12.dp, vertical = if (isCompact) 2.dp else 4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.HourglassTop,
+                    contentDescription = "Cooldown",
+                    tint = StatusWarning,
+                    modifier = Modifier.size(if (isCompact) 10.dp else 16.dp)
+                )
+                Text(
+                    text = if (isCompact) "COOLDOWN" else "COOLDOWN • ${tab.cooldownReason.ifEmpty { "Wait" }}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = if (isCompact) 8.sp else 12.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = StatusWarning,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Text(
+                text = "${tab.cooldownSecondsRemaining}s",
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = if (isCompact) 26.sp else 54.sp,
+                    fontWeight = FontWeight.ExtraBold
+                ),
+                color = NeonCyan,
+                maxLines = 1
+            )
+
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth(if (isCompact) 0.9f else 0.72f)
+                    .height(if (isCompact) 4.dp else 8.dp)
+                    .clip(RoundedCornerShape(999.dp)),
+                color = StatusWarning,
+                trackColor = Color(0xFF1B2336)
+            )
+
+            if (tab.cooldownNextEmail.isNotEmpty()) {
+                Text(
+                    text = "Next: ${tab.cooldownNextEmail}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = if (isCompact) 8.sp else 12.sp
+                    ),
+                    color = SoftWhite.copy(alpha = 0.88f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
+            if (!isCompact) {
+                Text(
+                    text = "Cookies wiped • Waiting 30s before retrying with new email",
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    color = MutedSlate,
+                    textAlign = TextAlign.Center
                 )
             }
         }
